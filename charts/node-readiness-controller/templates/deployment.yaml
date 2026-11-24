@@ -81,6 +81,9 @@ spec:
             {{- if not .Values.controller.logging.development }}
             - --zap-devel=false
             {{- end }}
+            {{- if .Values.controller.enableNodeReadinessEvaluation }}
+            - --enable-node-readiness-evaluation
+            {{- end }}
           {{- if or (include "node-readiness-controller.healthProbeEnabled" .) .Values.webhook.enabled }}
           ports:
             {{- if include "node-readiness-controller.healthProbeEnabled" . }}
