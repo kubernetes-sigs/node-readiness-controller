@@ -354,7 +354,7 @@ func TestListRuleNodeStates_InvalidSelectorSkipped(t *testing.T) {
 	}))
 }
 
-func TestCleanupTaintsForRule_InvalidSelectorReturnsNil(t *testing.T) {
+func TestNodesHoldingRuleTaint_InvalidSelectorHoldsNone(t *testing.T) {
 	g := NewWithT(t)
 	invalidRule := &readinessv1alpha1.NodeReadinessRule{
 		ObjectMeta: metav1.ObjectMeta{Name: "invalid-selector-rule"},
@@ -376,8 +376,7 @@ func TestCleanupTaintsForRule_InvalidSelectorReturnsNil(t *testing.T) {
 		Items: []corev1.Node{*gpuNode("held-1", true)},
 	}
 
-	err := c.cleanupTaintsForRule(t.Context(), invalidRule, nodeList)
-	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(c.nodesHoldingRuleTaint(invalidRule, nodeList)).To(BeZero())
 }
 
 func TestListBlockedNodes_ZeroSeededWhenNoHeldNodes(t *testing.T) {
@@ -869,7 +868,6 @@ func TestRuleReconciler_SyncNodeStateMetricsExcludesDeletedNodes(t *testing.T) {
 		Scheme:                 newTestScheme(t),
 		EnableNodeStateMetrics: true,
 		EventRecorder:          events.NewFakeRecorder(16),
-		ruleCache:              make(map[string]*readinessv1alpha1.NodeReadinessRule),
 	}
 	reconciler := &RuleReconciler{
 		Client:     fc,
