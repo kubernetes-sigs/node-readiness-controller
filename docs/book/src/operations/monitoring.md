@@ -131,6 +131,8 @@ Number of nodes currently held or released by each `NodeReadinessRule`, collecte
 
 Number of currently-held nodes against blocking conditions per `NodeReadinessRule`.
 
+A held node is counted under each required condition it does not meet, while its rule is still unsatisfied. For an `anyOf` rule, a node that meets at least one condition is not counted under any condition, even if its taint has not been removed yet; it still shows as `held` in `node_readiness_rule_nodes`.
+
 | Property | Value |
 | --- | --- |
 | Type | `gauge` |

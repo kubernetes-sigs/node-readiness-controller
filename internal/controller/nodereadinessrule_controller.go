@@ -672,9 +672,9 @@ func (r *RuleReadinessController) ListBlockedNodes(ctx context.Context, nodes []
 				return
 			}
 			// For anyOf rules, a node satisfying at least one condition is
-			// not blocked, even if it still carries the taint (e.g. dryRun
-			// or pending removal). Counting its unsatisfied conditions
-			// pollutes rule_blocked_conditions_total (issue #458).
+			// not blocked by the rule, even if its taint has not been
+			// removed yet. Skip it so node_readiness_blocked_nodes does not
+			// attribute it to the alternatives it does not need (#458).
 			if rule.Spec.GetConditionPolicy() == readinessv1alpha1.ConditionPolicyAnyOf {
 				for _, cond := range rule.Spec.Conditions {
 					effectiveStatus, _ := r.getConditionStatus(node, cond.Type, cond.GetDefaultStatus())
