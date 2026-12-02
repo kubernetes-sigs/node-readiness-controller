@@ -209,6 +209,16 @@ spec:
                             - "False"
                             - Unknown
                             type: string
+                          effectiveStatus:
+                            description: |-
+                              effectiveStatus is the resolved condition status used to evaluate the rule
+                              against requiredStatus, one of True, False, Unknown. It equals currentStatus
+                              when the condition is present on the Node, or defaultStatus when absent.
+                            enum:
+                            - "True"
+                            - "False"
+                            - Unknown
+                            type: string
                           requiredStatus:
                             description: requiredStatus is the status value defined
                               in the rule that must be matched, one of True, False,

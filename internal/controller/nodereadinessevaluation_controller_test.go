@@ -238,6 +238,7 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(cond.Type).To(Equal(conditionType))
 			Expect(cond.RequiredStatus).To(Equal(corev1.ConditionTrue))
 			Expect(cond.CurrentStatus).To(Equal(corev1.ConditionFalse))
+			Expect(cond.EffectiveStatus).To(Equal(corev1.ConditionFalse))
 		})
 
 		It("A5 — Evaluated=True and Available=False conditions are set when taint is present", func() {

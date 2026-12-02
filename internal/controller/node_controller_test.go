@@ -746,6 +746,7 @@ var _ = Describe("Node Controller", func() {
 			Expect(nodeEval.ConditionResults).To(HaveLen(1), "Should have evaluation for 1 condition")
 			Expect(nodeEval.ConditionResults[0].Type).To(Equal("StatusTestCondition"))
 			Expect(nodeEval.ConditionResults[0].CurrentStatus).To(Equal(corev1.ConditionFalse))
+			Expect(nodeEval.ConditionResults[0].EffectiveStatus).To(Equal(corev1.ConditionFalse))
 			Expect(nodeEval.ConditionResults[0].RequiredStatus).To(Equal(corev1.ConditionTrue))
 			Expect(nodeEval.ConditionResults[0].DefaultStatus).To(Equal(corev1.ConditionUnknown))
 			Expect(nodeEval.TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusPresent))
@@ -788,6 +789,7 @@ var _ = Describe("Node Controller", func() {
 
 				nodeEval := updatedRule.Status.NodeEvaluations[0]
 				return nodeEval.ConditionResults[0].CurrentStatus == corev1.ConditionTrue &&
+					nodeEval.ConditionResults[0].EffectiveStatus == corev1.ConditionTrue &&
 					nodeEval.TaintStatus == nodereadinessiov1alpha1.TaintStatusAbsent
 			}, time.Second*5).Should(BeTrue(), "NodeEvaluation should be updated with new condition and taint status")
 		})
