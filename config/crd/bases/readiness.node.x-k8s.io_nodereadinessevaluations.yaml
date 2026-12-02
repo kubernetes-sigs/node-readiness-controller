@@ -197,9 +197,8 @@ spec:
                         readinessConditions provides a detailed breakdown of each condition evaluation
                         for this Node. This allows for granular debugging of which specific criteria passed/failed.
                       items:
-                        description: |-
-                          ConditionEvaluationResult provides a detailed report of the comparison between
-                          the Node's observed condition and the rule's requirement.
+                        description: ReadinessConditionEvaluation records the observed
+                          and effective status of a condition on a Node.
                         properties:
                           currentStatus:
                             description: currentStatus is the actual status value
@@ -214,6 +213,16 @@ spec:
                               defaultStatus is the status a condition is evaluated to if the condition
                               is not found in a node. Reflects the defaultStatus configured in the rule
                               spec.
+                            enum:
+                            - "True"
+                            - "False"
+                            - Unknown
+                            type: string
+                          effectiveStatus:
+                            description: |-
+                              effectiveStatus is the value compared with requiredStatus. It equals the
+                              observed status, including Unknown, when the condition is present on the
+                              Node. Only a missing condition uses defaultStatus.
                             enum:
                             - "True"
                             - "False"

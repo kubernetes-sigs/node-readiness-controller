@@ -25,7 +25,7 @@ the Node's observed condition and the rule's requirement.
 
 _Appears in:_
 - [NodeEvaluation](#nodeevaluation)
-- [RuleEvaluation](#ruleevaluation)
+- [ReadinessConditionEvaluation](#readinessconditionevaluation)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -289,6 +289,26 @@ _Appears in:_
 | `dryRunResults` _[DryRunResults](#dryrunresults)_ | dryRunResults captures the outcome of the rule evaluation when DryRun is enabled.<br />This field provides visibility into the actions the controller would have taken,<br />allowing users to preview taint changes before they are committed. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 
 
+#### ReadinessConditionEvaluation
+
+
+
+ReadinessConditionEvaluation records the observed and effective status of a condition on a Node.
+
+
+
+_Appears in:_
+- [RuleEvaluation](#ruleevaluation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _string_ | type corresponds to the Node condition type being evaluated. |  | MaxLength: 316 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `currentStatus` _[ConditionStatus](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#conditionstatus-v1-core)_ | currentStatus is the actual status value observed on the Node, one of True, False, Unknown. |  | Enum: [True False Unknown] <br />Required: \{\} <br /> |
+| `requiredStatus` _[ConditionStatus](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#conditionstatus-v1-core)_ | requiredStatus is the status value defined in the rule that must be matched, one of True, False, Unknown. |  | Enum: [True False Unknown] <br />Required: \{\} <br /> |
+| `defaultStatus` _[ConditionStatus](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#conditionstatus-v1-core)_ | defaultStatus is the status a condition is evaluated to if the condition<br />is not found in a node. Reflects the defaultStatus configured in the rule<br />spec. |  | Enum: [True False Unknown] <br />Optional: \{\} <br /> |
+| `effectiveStatus` _[ConditionStatus](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#conditionstatus-v1-core)_ | effectiveStatus is the value compared with requiredStatus. It equals the<br />observed status, including Unknown, when the condition is present on the<br />Node. Only a missing condition uses defaultStatus. |  | Enum: [True False Unknown] <br />Optional: \{\} <br /> |
+
+
 #### RuleEvaluation
 
 
@@ -312,7 +332,7 @@ _Appears in:_
 | `enforcementMode` _[EnforcementMode](#enforcementmode)_ | enforcementMode is the enforcement mode under which this rule is evaluated<br />(bootstrap-only or continuous), stamped at evaluation time so this entry is<br />self-contained without requiring a lookup of the rule.<br />Matches rule.spec.enforcementMode. |  | Enum: [bootstrap-only continuous] <br />Required: \{\} <br /> |
 | `reason` _string_ | reason contains a concise, machine-readable string detailing the primary outcome. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `message` _string_ | message is a comprehensive, human-readable explanation providing further context. |  | MaxLength: 10240 <br />MinLength: 1 <br />Optional: \{\} <br /> |
-| `readinessConditions` _[ConditionEvaluationResult](#conditionevaluationresult) array_ | readinessConditions provides a detailed breakdown of each condition evaluation<br />for this Node. This allows for granular debugging of which specific criteria passed/failed. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `readinessConditions` _[ReadinessConditionEvaluation](#readinessconditionevaluation) array_ | readinessConditions provides a detailed breakdown of each condition evaluation<br />for this Node. This allows for granular debugging of which specific criteria passed/failed. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `lastEvaluatedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#time-v1-meta)_ | lastEvaluatedAt records the exact moment the controller most recently assessed this rule. |  | Required: \{\} <br /> |
 | `firstEvaluatedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#time-v1-meta)_ | firstEvaluatedAt is the time the rule was first assessed against this node. |  | Optional: \{\} <br /> |
 | `taintObservedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#time-v1-meta)_ | taintObservedAt is the time NRC first observed the taint present on the node,<br />regardless of whether NRC applied it or it was pre-existing (e.g. via --register-with-taints).<br />This marks the beginning of the node being blocked by this rule and is the correct<br />start time for computing time-to-unblock SLIs. |  | Optional: \{\} <br /> |
