@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -174,6 +175,15 @@ func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *rea
 }
 
 func (w *NodeReadinessRuleWebhook) ValidateUpdate(ctx context.Context, oldRule, newRule *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
+	// Nothing in the spec changed (metadata-only update, or the controller removing
+	// the cleanup finalizer from a rule being deleted), so this update cannot
+	// introduce a new taint conflict. Validating it anyway lets a conflicting pair
+	// of rules block each other's deletion and finalizer removal, which leaves the
+	// rule stuck in Terminating. Spec changes are still fully validated.
+	if apiequality.Semantic.DeepEqual(oldRule.Spec, newRule.Spec) {
+		return nil, nil
+	}
+
 	// Update validations are handled at the API level, so we can skip them here to avoid redundant checks.
 	if allErrs := w.validateNodeReadinessRule(ctx, newRule, true); len(allErrs) > 0 {
 		return nil, fmt.Errorf("validation failed: %v", allErrs)
