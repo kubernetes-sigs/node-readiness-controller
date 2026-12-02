@@ -106,6 +106,7 @@ _Validation:_
 
 _Appears in:_
 - [NodeReadinessRuleSpec](#nodereadinessrulespec)
+- [RuleEvaluation](#ruleevaluation)
 
 | Field | Description |
 | --- | --- |
@@ -308,6 +309,7 @@ _Appears in:_
 | `taintKey` _string_ | taintKey is the key of the taint managed by this rule, stamped at evaluation<br />time so this entry is self-contained without requiring a lookup of the rule.<br />Matches rule.spec.taint.key. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `taintEffect` _[TaintEffect](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#tainteffect-v1-core)_ | taintEffect is the effect of the taint managed by this rule, stamped at<br />evaluation time so this entry is self-contained without requiring a lookup<br />of the rule. Matches rule.spec.taint.effect. |  | Enum: [NoSchedule PreferNoSchedule NoExecute] <br />Required: \{\} <br /> |
 | `conditionPolicy` _[ConditionPolicy](#conditionpolicy)_ | conditionPolicy is the aggregation policy used when evaluating the conditions list,<br />stamped at evaluation time so this entry is self-contained without requiring a lookup<br />of the rule. Matches rule.spec.conditionPolicy. |  | Enum: [allOf anyOf] <br />Required: \{\} <br /> |
+| `enforcementMode` _[EnforcementMode](#enforcementmode)_ | enforcementMode is the enforcement mode under which this rule is evaluated<br />(bootstrap-only or continuous), stamped at evaluation time so this entry is<br />self-contained without requiring a lookup of the rule.<br />Matches rule.spec.enforcementMode. |  | Enum: [bootstrap-only continuous] <br />Required: \{\} <br /> |
 | `reason` _string_ | reason contains a concise, machine-readable string detailing the primary outcome. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `message` _string_ | message is a comprehensive, human-readable explanation providing further context. |  | MaxLength: 10240 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `readinessConditions` _[ConditionEvaluationResult](#conditionevaluationresult) array_ | readinessConditions provides a detailed breakdown of each condition evaluation<br />for this Node. This allows for granular debugging of which specific criteria passed/failed. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
