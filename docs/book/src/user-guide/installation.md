@@ -109,6 +109,7 @@ Everything beyond the core controller is opt-in, matching the kustomize componen
 | Metrics endpoint | `metrics.enabled=true` | None for plain HTTP |
 | Metrics over TLS | `metrics.enabled=true`, `metrics.secure=true`, `certManager.enabled=true` | `cert-manager` |
 | Validating webhook | `webhook.enabled=true`, `validatingWebhook.enabled=true`, `certManager.enabled=true` | `cert-manager` |
+| Auto tolerate DaemonSets | `mutatingAdmissionPolicy.enabled=true` | K8s 1.36+ (1.30+ w/ gate) |
 
 The webhook rejects rules whose taint key and effect collide with an existing rule over an overlapping node selector, so it is worth enabling in production.
 
@@ -125,6 +126,18 @@ helm install node-readiness-controller \
 ```
 
 Both `webhook.enabled` and `validatingWebhook.enabled` are needed. The first runs the webhook server in the controller and mounts its certificate, the second registers the `ValidatingWebhookConfiguration` with the API server.
+
+To enable automatic DaemonSet toleration injection via `MutatingAdmissionPolicy`:
+
+```sh
+helm install node-readiness-controller \
+  oci://registry.k8s.io/node-readiness-controller/charts/node-readiness-controller \
+  --version ${CHART_VERSION} \
+  --namespace nrr-system --create-namespace \
+  --set mutatingAdmissionPolicy.enabled=true
+```
+
+For full architecture and configuration options, see [Auto-Tolerating DaemonSets](./auto-tolerate-daemonsets.md).
 
 #### Tuning for larger clusters
 
@@ -192,6 +205,9 @@ kubectl apply -k config/crd
 
 # 2. Deploy Controller with default configuration
 kubectl apply -k config/default
+
+# 3. (Optional) Deploy MutatingAdmissionPolicy for automatic DaemonSet toleration injection
+kubectl apply -k config/admission-policy
 ```
 
 You can enable optional components (Metrics, TLS, Webhook) by creating a `kustomization.yaml` that includes the relevant components from the `config/` directory. For reference on how these components can be combined, see the `deploy-with-metrics`, `deploy-with-tls`, `deploy-with-webhook`, and `deploy-full` targets in the projects [`Makefile`](https://github.com/kubernetes-sigs/node-readiness-controller/blob/main/Makefile).
