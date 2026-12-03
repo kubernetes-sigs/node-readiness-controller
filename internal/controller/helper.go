@@ -19,6 +19,7 @@ package controller
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -145,15 +146,38 @@ func labelsEqual(a, b map[string]string) bool {
 	return maps.Equal(a, b)
 }
 
+// ruleTrackedNode reports whether nodeName is currently recorded in the rule's
+// status (AppliedNodes, NodeEvaluations, or FailedNodes). This distinguishes
+// nodes that previously matched the rule and exited its scope from unrelated
+// nodes that never matched the rule.
+func ruleTrackedNode(rule *readinessv1alpha1.NodeReadinessRule, nodeName string) bool {
+	if slices.Contains(rule.Status.AppliedNodes, nodeName) {
+		return true
+	}
+	for i := range rule.Status.NodeEvaluations {
+		if rule.Status.NodeEvaluations[i].NodeName == nodeName {
+			return true
+		}
+	}
+	for i := range rule.Status.FailedNodes {
+		if rule.Status.FailedNodes[i].NodeName == nodeName {
+			return true
+		}
+	}
+	return false
+}
+
 // nodeStatusDelta captures the per-node NodeEvaluation/NodeFailure changes produced by a single
-// processAllNodesForRule sweep, keyed by node name. It excludes AppliedNodes, ObservedGeneration,
-// and DryRunResults, which have a single writer and are safe to overwrite directly.
+// processAllNodesForRule sweep or per-node reconcile, keyed by node name. It excludes
+// ObservedGeneration and DryRunResults, which have a single writer and are safe to overwrite directly.
 //
 // A nil value in failures clears any failure recorded for that node. evaluations only holds
-// entries for nodes freshly (re-)evaluated this sweep.
+// entries for nodes freshly (re-)evaluated this sweep. removedNodes holds nodes that exited
+// the rule's scope and should be dropped from NodeEvaluations, FailedNodes, and AppliedNodes.
 type nodeStatusDelta struct {
-	evaluations map[string]readinessv1alpha1.NodeEvaluation
-	failures    map[string]*readinessv1alpha1.NodeFailure
+	evaluations  map[string]readinessv1alpha1.NodeEvaluation
+	failures     map[string]*readinessv1alpha1.NodeFailure
+	removedNodes map[string]struct{}
 }
 
 // sortStatusByNodeName sorts rule.Status.NodeEvaluations and rule.Status.FailedNodes by NodeName.
@@ -166,15 +190,20 @@ func sortStatusByNodeName(rule *readinessv1alpha1.NodeReadinessRule) {
 	})
 }
 
-// applyNodeStatusDelta merges delta into rule's NodeEvaluations/FailedNodes, replacing only the
-// entries for nodes present in delta and leaving every other node's entry untouched.
+// applyNodeStatusDelta merges delta into rule's NodeEvaluations/FailedNodes/AppliedNodes,
+// replacing or removing only the entries for nodes present in delta and leaving every other
+// node's entry untouched.
 func applyNodeStatusDelta(rule *readinessv1alpha1.NodeReadinessRule, delta nodeStatusDelta) {
-	if len(delta.evaluations) > 0 {
+	if len(delta.evaluations) > 0 || len(delta.removedNodes) > 0 {
 		merged := make([]readinessv1alpha1.NodeEvaluation, 0, len(rule.Status.NodeEvaluations)+len(delta.evaluations))
 		for _, eval := range rule.Status.NodeEvaluations {
-			if _, changed := delta.evaluations[eval.NodeName]; !changed {
-				merged = append(merged, eval)
+			if _, changed := delta.evaluations[eval.NodeName]; changed {
+				continue
 			}
+			if _, removed := delta.removedNodes[eval.NodeName]; removed {
+				continue
+			}
+			merged = append(merged, eval)
 		}
 		for _, eval := range delta.evaluations {
 			merged = append(merged, eval)
@@ -182,12 +211,16 @@ func applyNodeStatusDelta(rule *readinessv1alpha1.NodeReadinessRule, delta nodeS
 		rule.Status.NodeEvaluations = merged
 	}
 
-	if len(delta.failures) > 0 {
+	if len(delta.failures) > 0 || len(delta.removedNodes) > 0 {
 		merged := make([]readinessv1alpha1.NodeFailure, 0, len(rule.Status.FailedNodes)+len(delta.failures))
 		for _, failure := range rule.Status.FailedNodes {
-			if _, changed := delta.failures[failure.NodeName]; !changed {
-				merged = append(merged, failure)
+			if _, changed := delta.failures[failure.NodeName]; changed {
+				continue
 			}
+			if _, removed := delta.removedNodes[failure.NodeName]; removed {
+				continue
+			}
+			merged = append(merged, failure)
 		}
 		for _, failure := range delta.failures {
 			if failure != nil {
@@ -195,6 +228,16 @@ func applyNodeStatusDelta(rule *readinessv1alpha1.NodeReadinessRule, delta nodeS
 			}
 		}
 		rule.Status.FailedNodes = merged
+	}
+
+	if len(delta.removedNodes) > 0 && len(rule.Status.AppliedNodes) > 0 {
+		filtered := make([]string, 0, len(rule.Status.AppliedNodes))
+		for _, nodeName := range rule.Status.AppliedNodes {
+			if _, removed := delta.removedNodes[nodeName]; !removed {
+				filtered = append(filtered, nodeName)
+			}
+		}
+		rule.Status.AppliedNodes = filtered
 	}
 
 	sortStatusByNodeName(rule)
