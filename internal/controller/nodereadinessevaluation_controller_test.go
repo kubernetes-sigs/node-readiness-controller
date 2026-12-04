@@ -17,6 +17,9 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"errors"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -24,9 +27,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	nodereadinessiov1alpha1 "sigs.k8s.io/node-readiness-controller/api/v1alpha1"
@@ -102,7 +109,7 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 		GinkgoHelper()
 		node := &corev1.Node{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, node)).To(Succeed())
-		rc.updateNREForNode(ctx, node)
+		Expect(rc.updateNREForNode(ctx, node)).To(Succeed())
 	}
 
 	// getNRE fetches the current NRE for the given node name.
@@ -944,6 +951,260 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(getNRE(node.Name).Status.Rules).To(BeEmpty())
+		})
+	})
+
+	// Suite G — Optimistic locking and error propagation on NRE status writes.
+
+	Context("Suite G — optimistic locking and error propagation", func() {
+		var (
+			testCtx    context.Context
+			testScheme *runtime.Scheme
+		)
+
+		BeforeEach(func() {
+			testCtx = context.Background()
+			testScheme = runtime.NewScheme()
+			Expect(corev1.AddToScheme(testScheme)).To(Succeed())
+			Expect(nodereadinessiov1alpha1.AddToScheme(testScheme)).To(Succeed())
+		})
+
+		It("G1 — updateNREForNode retries on status patch conflict and preserves concurrent timestamps", func() {
+			node := makeNode("nre-g1-node", []corev1.Taint{
+				{Key: taintKey, Effect: corev1.TaintEffectNoSchedule},
+			}, corev1.ConditionFalse)
+			rule := makeRule("nre-g1-rule")
+			rule.UID = "uid-g1"
+
+			earlier := metav1.NewTime(time.Now().Add(-5 * time.Minute).Truncate(time.Second))
+			existingNRE := &nodereadinessiov1alpha1.NodeReadinessEvaluation{
+				ObjectMeta: metav1.ObjectMeta{Name: node.Name},
+				Spec:       nodereadinessiov1alpha1.NodeReadinessEvaluationSpec{NodeName: node.Name},
+				Status: nodereadinessiov1alpha1.NodeReadinessEvaluationStatus{
+					State: nodereadinessiov1alpha1.NodeEvaluationStateNotAvailable,
+					Rules: []nodereadinessiov1alpha1.RuleEvaluation{
+						{
+							RuleName:        rule.Name,
+							RuleUID:         rule.UID,
+							RuleStatus:      nodereadinessiov1alpha1.RuleStatusUnsatisfied,
+							TaintStatus:     nodereadinessiov1alpha1.TaintStatusPresent,
+							TaintKey:        taintKey,
+							TaintEffect:     corev1.TaintEffectNoSchedule,
+							ConditionPolicy: nodereadinessiov1alpha1.ConditionPolicyAllOf,
+							EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
+							LastEvaluatedAt: earlier,
+						},
+					},
+				},
+			}
+
+			var patchCalls atomic.Int32
+			concurrentObservedAt := metav1.NewTime(time.Now().Add(-2 * time.Minute).Truncate(time.Second))
+
+			fc := fakeclient.NewClientBuilder().
+				WithScheme(testScheme).
+				WithStatusSubresource(&nodereadinessiov1alpha1.NodeReadinessEvaluation{}).
+				WithObjects(node, rule, existingNRE).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if subResourceName == "status" && obj.GetName() == node.Name && patchCalls.Add(1) == 1 {
+							// Simulate a concurrent NRE status write that bumps resourceVersion
+							// and records TaintObservedAt before our patch lands.
+							latest := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+							Expect(c.Get(ctx, nreNamespacedName(node.Name), latest)).To(Succeed())
+							latest.Status.Rules[0].TaintObservedAt = &concurrentObservedAt
+							latest.Status.Rules[0].FirstEvaluatedAt = &earlier
+							Expect(c.Status().Update(ctx, latest)).To(Succeed())
+						}
+						return c.Status().Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+
+			rc := &RuleReadinessController{
+				Client:        fc,
+				Scheme:        testScheme,
+				clientset:     fake.NewSimpleClientset(),
+				ruleCache:     make(map[string]*nodereadinessiov1alpha1.NodeReadinessRule),
+				EventRecorder: events.NewFakeRecorder(16),
+				EnableNRE:     true,
+			}
+			rc.updateRuleCache(testCtx, rule)
+
+			err := rc.updateNREForNode(testCtx, node)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(patchCalls.Load()).To(BeNumerically(">=", 2))
+
+			updated := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+			Expect(fc.Get(testCtx, nreNamespacedName(node.Name), updated)).To(Succeed())
+			Expect(updated.Status.Rules).To(HaveLen(1))
+			Expect(updated.Status.Rules[0].FirstEvaluatedAt).NotTo(BeNil())
+			Expect(updated.Status.Rules[0].FirstEvaluatedAt.Time).To(BeTemporally("~", earlier.Time, time.Second))
+			Expect(updated.Status.Rules[0].TaintObservedAt).NotTo(BeNil())
+			Expect(updated.Status.Rules[0].TaintObservedAt.Time).To(BeTemporally("~", concurrentObservedAt.Time, time.Second))
+		})
+
+		It("G2 — updateNREForNode returns non-conflict status patch errors", func() {
+			node := makeNode("nre-g2-node", nil, corev1.ConditionTrue)
+			rule := makeRule("nre-g2-rule")
+			rule.UID = "uid-g2"
+
+			injectedErr := errors.New("injected status patch failure")
+			fc := fakeclient.NewClientBuilder().
+				WithScheme(testScheme).
+				WithStatusSubresource(&nodereadinessiov1alpha1.NodeReadinessEvaluation{}).
+				WithObjects(node, rule).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if subResourceName == "status" && obj.GetName() == node.Name {
+							return injectedErr
+						}
+						return c.Status().Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+
+			rc := &RuleReadinessController{
+				Client:        fc,
+				Scheme:        testScheme,
+				clientset:     fake.NewSimpleClientset(),
+				ruleCache:     make(map[string]*nodereadinessiov1alpha1.NodeReadinessRule),
+				EventRecorder: events.NewFakeRecorder(16),
+				EnableNRE:     true,
+			}
+			rc.updateRuleCache(testCtx, rule)
+
+			err := rc.updateNREForNode(testCtx, node)
+			Expect(err).To(MatchError(injectedErr))
+		})
+
+		It("G3 — NodeReconciler.Reconcile propagates NRE update errors for requeue", func() {
+			node := makeNode("nre-g3-node", nil, corev1.ConditionTrue)
+			rule := makeRule("nre-g3-rule")
+			rule.UID = "uid-g3"
+
+			injectedErr := errors.New("nre patch error")
+			fc := fakeclient.NewClientBuilder().
+				WithScheme(testScheme).
+				WithStatusSubresource(&nodereadinessiov1alpha1.NodeReadinessEvaluation{}, &nodereadinessiov1alpha1.NodeReadinessRule{}).
+				WithObjects(node, rule).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if _, isNRE := obj.(*nodereadinessiov1alpha1.NodeReadinessEvaluation); isNRE && subResourceName == "status" {
+							return injectedErr
+						}
+						return c.Status().Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+
+			rc := &RuleReadinessController{
+				Client:        fc,
+				Scheme:        testScheme,
+				clientset:     fake.NewSimpleClientset(),
+				ruleCache:     make(map[string]*nodereadinessiov1alpha1.NodeReadinessRule),
+				EventRecorder: events.NewFakeRecorder(16),
+				EnableNRE:     true,
+			}
+			rc.updateRuleCache(testCtx, rule)
+
+			nodeReconciler := &NodeReconciler{
+				Client:     fc,
+				Scheme:     testScheme,
+				Controller: rc,
+			}
+
+			_, err := nodeReconciler.Reconcile(testCtx, reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: node.Name},
+			})
+			Expect(err).To(MatchError(injectedErr))
+		})
+
+		It("G4 — processAllNodesForRule propagates NRE update errors", func() {
+			node := makeNode("nre-g4-node", nil, corev1.ConditionTrue)
+			rule := makeRule("nre-g4-rule")
+			rule.UID = "uid-g4"
+
+			injectedErr := errors.New("nre patch error")
+			fc := fakeclient.NewClientBuilder().
+				WithScheme(testScheme).
+				WithStatusSubresource(&nodereadinessiov1alpha1.NodeReadinessEvaluation{}, &nodereadinessiov1alpha1.NodeReadinessRule{}).
+				WithObjects(node, rule).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if _, isNRE := obj.(*nodereadinessiov1alpha1.NodeReadinessEvaluation); isNRE && subResourceName == "status" {
+							return injectedErr
+						}
+						return c.Status().Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+
+			rc := &RuleReadinessController{
+				Client:        fc,
+				Scheme:        testScheme,
+				clientset:     fake.NewSimpleClientset(),
+				ruleCache:     make(map[string]*nodereadinessiov1alpha1.NodeReadinessRule),
+				EventRecorder: events.NewFakeRecorder(16),
+				EnableNRE:     true,
+			}
+			rc.updateRuleCache(testCtx, rule)
+
+			nodeList := &corev1.NodeList{}
+			Expect(fc.List(testCtx, nodeList)).To(Succeed())
+
+			_, err := rc.processAllNodesForRule(testCtx, rule, nodeList)
+			Expect(err).To(MatchError(injectedErr))
+		})
+
+		It("G5 — RuleReconciler.reconcileDelete keeps finalizer when NRE update fails", func() {
+			node := makeNode("nre-g5-node", nil, corev1.ConditionTrue)
+			now := metav1.Now()
+			rule := makeRule("nre-g5-rule")
+			rule.UID = "uid-g5"
+			rule.Finalizers = []string{finalizerName}
+			rule.DeletionTimestamp = &now
+
+			injectedErr := errors.New("nre patch error during delete")
+			fc := fakeclient.NewClientBuilder().
+				WithScheme(testScheme).
+				WithStatusSubresource(&nodereadinessiov1alpha1.NodeReadinessEvaluation{}, &nodereadinessiov1alpha1.NodeReadinessRule{}).
+				WithObjects(node, rule).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						if _, isNRE := obj.(*nodereadinessiov1alpha1.NodeReadinessEvaluation); isNRE && subResourceName == "status" {
+							return injectedErr
+						}
+						return c.Status().Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+
+			rc := &RuleReadinessController{
+				Client:        fc,
+				Scheme:        testScheme,
+				clientset:     fake.NewSimpleClientset(),
+				ruleCache:     make(map[string]*nodereadinessiov1alpha1.NodeReadinessRule),
+				EventRecorder: events.NewFakeRecorder(16),
+				EnableNRE:     true,
+			}
+			rc.updateRuleCache(testCtx, rule)
+
+			nodeList := &corev1.NodeList{}
+			Expect(fc.List(testCtx, nodeList)).To(Succeed())
+
+			ruleReconciler := &RuleReconciler{
+				Client:     fc,
+				Scheme:     testScheme,
+				Controller: rc,
+			}
+
+			_, err := ruleReconciler.reconcileDelete(testCtx, rule, nodeList)
+			Expect(err).To(MatchError(injectedErr))
+
+			latestRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(fc.Get(testCtx, types.NamespacedName{Name: rule.Name}, latestRule)).To(Succeed())
+			Expect(latestRule.Finalizers).To(ContainElement(finalizerName))
 		})
 	})
 })

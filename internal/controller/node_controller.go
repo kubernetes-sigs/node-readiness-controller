@@ -109,7 +109,9 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 
 	// Update the NodeReadinessEvaluation for this node.
 	if r.Controller.EnableNRE {
-		r.Controller.updateNREForNode(ctx, node)
+		if err := r.Controller.updateNREForNode(ctx, node); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	return ctrl.Result{}, nil
