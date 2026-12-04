@@ -369,6 +369,33 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 				"only the matching rule should appear in the NRE")
 			Expect(nre.Status.Rules[0].RuleName).To(Equal(rule1.Name))
 		})
+
+		It("A9 — Available's message lists only enforced rules as blocking", func() {
+			// The blocking-rule list is built only while an enforced taint is active,
+			// so rule1 stays enforced next to dry-run rule2.
+			dryRunRule2 := rule2.DeepCopy()
+			dryRunRule2.Spec.DryRun = true
+			rc.updateRuleCache(ctx, dryRunRule2)
+
+			// Put rule2's taint on the node too, so both rules see their taint present.
+			updatedNode := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: node.Name}, updatedNode)).To(Succeed())
+			updatedNode.Spec.Taints = append(updatedNode.Spec.Taints, rule2.Spec.Taint)
+			Expect(k8sClient.Update(ctx, updatedNode)).To(Succeed())
+
+			reconcileNRE(rc, node.Name)
+
+			nre := getNRE(node.Name)
+			Expect(nre.Status.Rules).To(HaveLen(2))
+			Expect(nre.Status.State).To(Equal(nodereadinessiov1alpha1.NodeEvaluationStateNotAvailable))
+
+			By("Available names only the enforced rule")
+			available := findCondition(nre.Status.Conditions, "Available")
+			Expect(available).NotTo(BeNil())
+			Expect(available.Message).To(ContainSubstring("1 active taint"))
+			Expect(available.Message).To(ContainSubstring(rule1.Name))
+			Expect(available.Message).NotTo(ContainSubstring(rule2.Name))
+		})
 	})
 
 	// Suite B — Rules already running, NRE enabled retroactively.
@@ -679,7 +706,7 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			// which is the correct GC cascade behaviour — Node deletion is not blocked.
 		})
 
-		It("D3 — dry-run rules are excluded from NRE", func() {
+		It("D3 — dry-run rules are included in NRE, marked dryRun=true", func() {
 			// Mark the rule as dry-run in the cache.
 			dryRunRule := rule.DeepCopy()
 			dryRunRule.Spec.DryRun = true
@@ -688,8 +715,8 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			reconcileNRE(rc, node.Name)
 
 			nre := getNRE(node.Name)
-			Expect(nre.Status.Rules).To(BeEmpty(),
-				"dry-run rules must not produce NRE entries")
+			Expect(nre.Status.Rules).To(HaveLen(1))
+			Expect(nre.Status.Rules[0].DryRun).To(BeTrue())
 		})
 
 		It("D4 — rules being deleted (DeletionTimestamp set) are excluded from NRE", func() {
@@ -843,6 +870,124 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(eval.FirstEvaluatedAt).To(Equal(firstEval.FirstEvaluatedAt))
 			Expect(eval.TaintObservedAt).To(Equal(firstEval.TaintObservedAt))
 		})
+
+		It("F4 — a dry-run rule with completed bootstrap reports BootstrapCompleted, not DryRun", func() {
+			// Enforcement would skip this node too, so there is nothing to preview.
+			dryRunRule := rule.DeepCopy()
+			dryRunRule.Spec.DryRun = true
+			rc.updateRuleCache(ctx, dryRunRule)
+			markBootstrapAnnotation()
+
+			reconcileNRE(rc, node.Name)
+
+			eval := getNRE(node.Name).Status.Rules[0]
+			Expect(eval.DryRun).To(BeTrue())
+			Expect(eval.Reason).To(Equal("BootstrapCompleted"))
+		})
+	})
+
+	// Suite G — dry-run rules: the entry is marked dryRun=true, reports the taint
+	// observed on the node, and previews what enforcement would do.
+
+	Context("Suite G — dry-run rules", func() {
+		var (
+			rc   *RuleReadinessController
+			node *corev1.Node
+			rule *nodereadinessiov1alpha1.NodeReadinessRule
+		)
+
+		BeforeEach(func() {
+			rc = sharedSetup()
+
+			// Taint present and condition unsatisfied, as for a node registered
+			// with its bootstrap taint (--register-with-taints).
+			node = makeNode("nre-g-node", []corev1.Taint{
+				{Key: taintKey, Effect: corev1.TaintEffectNoSchedule},
+			}, corev1.ConditionFalse)
+			rule = makeRule("nre-g-rule")
+			rule.Spec.DryRun = true
+
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			rc.updateRuleCache(ctx, rule)
+		})
+
+		AfterEach(func() {
+			_ = k8sClient.Delete(ctx, node)
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, updatedRule); err == nil {
+				updatedRule.Finalizers = nil
+				_ = k8sClient.Update(ctx, updatedRule)
+				_ = k8sClient.Delete(ctx, updatedRule)
+			}
+			Eventually(func() bool {
+				return apierrors.IsNotFound(
+					k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name},
+						&nodereadinessiov1alpha1.NodeReadinessRule{}))
+			}, nreTestTimeout).Should(BeTrue())
+			nre := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+			if err := k8sClient.Get(ctx, nreNamespacedName(node.Name), nre); err == nil {
+				_ = k8sClient.Delete(ctx, nre)
+			}
+			rc.removeRuleFromCache(ctx, rule.Name)
+		})
+
+		It("G1 — entry reports the observed taint and previews enforcement", func() {
+			reconcileNRE(rc, node.Name)
+
+			nre := getNRE(node.Name)
+			Expect(nre.Status.Rules).To(HaveLen(1))
+			eval := nre.Status.Rules[0]
+			Expect(eval.DryRun).To(BeTrue())
+			Expect(eval.RuleStatus).To(Equal(nodereadinessiov1alpha1.RuleStatusUnsatisfied))
+
+			By("TaintObservedAt is set and TaintAddedAt is nil — the taint was already on the node")
+			Expect(eval.TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusPresent))
+			Expect(eval.TaintObservedAt).NotTo(BeNil())
+			Expect(eval.TaintAddedAt).To(BeNil())
+
+			By("Reason is DryRun and Message previews what enforcement would do")
+			Expect(eval.Reason).To(Equal("DryRun"))
+			Expect(eval.Message).To(HavePrefix("Dry run, no changes applied. If enforced:"))
+		})
+
+		It("G2 — a dry-run rule's taint is not counted, so the node stays Available", func() {
+			reconcileNRE(rc, node.Name)
+
+			nre := getNRE(node.Name)
+			Expect(nre.Status.Rules[0].TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusPresent))
+			Expect(nre.Status.State).To(Equal(nodereadinessiov1alpha1.NodeEvaluationStateAvailable))
+			available := findCondition(nre.Status.Conditions, "Available")
+			Expect(available).NotTo(BeNil())
+			Expect(available.Status).To(Equal(metav1.ConditionTrue))
+		})
+
+		It("G3 — switching to enforced resets FirstEvaluatedAt but carries TaintObservedAt", func() {
+			reconcileNRE(rc, node.Name)
+
+			// Backdate the entry. metav1.Time has one-second precision, so without
+			// this a reset and a carry-forward within the same second look the same.
+			hourAgo := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+			nre := getNRE(node.Name)
+			nre.Status.Rules[0].FirstEvaluatedAt = &hourAgo
+			nre.Status.Rules[0].TaintObservedAt = &hourAgo
+			Expect(k8sClient.Status().Update(ctx, nre)).To(Succeed())
+
+			enforcedRule := rule.DeepCopy()
+			enforcedRule.Spec.DryRun = false
+			rc.updateRuleCache(ctx, enforcedRule)
+
+			reconcileNRE(rc, node.Name)
+			eval := getNRE(node.Name).Status.Rules[0]
+			Expect(eval.DryRun).To(BeFalse())
+
+			By("FirstEvaluatedAt is reset so dry-run time is not counted in apply latency")
+			Expect(eval.FirstEvaluatedAt.Time).To(BeTemporally(">", hourAgo.Time))
+
+			By("TaintObservedAt carries forward — the taint has been on the node all along")
+			Expect(eval.TaintObservedAt.Time).To(BeTemporally("==", hourAgo.Time))
+			Expect(eval.TaintAddedAt).To(BeNil())
+		})
 	})
 
 	// Suite E — Wiring: NRE is written from NodeReconciler and RuleReconciler paths.
@@ -905,6 +1050,46 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(nre.Status.Rules[0].RuleName).To(Equal(rule.Name))
 		})
 
+		It("E1b — NodeReconciler writes a dry-run entry and leaves the Node untouched", func() {
+			// Satisfied condition with the taint present: an enforced rule would remove it.
+			Eventually(func() error {
+				n := &corev1.Node{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: node.Name}, n); err != nil {
+					return err
+				}
+				n.Status.Conditions[0].Status = corev1.ConditionTrue
+				return k8sClient.Status().Update(ctx, n)
+			}, nreTestTimeout, nreTestInterval).Should(Succeed())
+
+			dryRunRule := rule.DeepCopy()
+			dryRunRule.Spec.DryRun = true
+			rc.updateRuleCache(ctx, dryRunRule)
+
+			before := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: node.Name}, before)).To(Succeed())
+
+			nodeReconciler := &NodeReconciler{
+				Client:     k8sClient,
+				Scheme:     k8sClient.Scheme(),
+				Controller: rc,
+			}
+			_, err := nodeReconciler.Reconcile(ctx, reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: node.Name},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("not writing the Node")
+			after := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: node.Name}, after)).To(Succeed())
+			Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+
+			By("previewing the removal in the NRE")
+			eval := getNRE(node.Name).Status.Rules[0]
+			Expect(eval.DryRun).To(BeTrue())
+			Expect(eval.Reason).To(Equal("DryRun"))
+			Expect(eval.Message).To(ContainSubstring("pending removal"))
+		})
+
 		It("E2 — processAllNodesForRule creates NRE per matching node when EnableNRE=true", func() {
 			nodeList := &corev1.NodeList{}
 			Expect(k8sClient.List(ctx, nodeList)).To(Succeed())
@@ -916,6 +1101,31 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(nre.Spec.NodeName).To(Equal(node.Name))
 			Expect(nre.Status.Rules).To(HaveLen(1))
 			Expect(nre.Status.Rules[0].RuleName).To(Equal(rule.Name))
+		})
+
+		It("E2b — processDryRun refreshes the NRE of each matching node when EnableNRE=true", func() {
+			// Start from an enforced entry, as before spec.dryRun is set to true.
+			reconcileNRE(rc, node.Name)
+			Expect(getNRE(node.Name).Status.Rules[0].DryRun).To(BeFalse())
+
+			// RuleReconciler updates the cache before calling processDryRun.
+			dryRunRule := rule.DeepCopy()
+			dryRunRule.Spec.DryRun = true
+			rc.updateRuleCache(ctx, dryRunRule)
+
+			nodeList := &corev1.NodeList{}
+			Expect(k8sClient.List(ctx, nodeList)).To(Succeed())
+			Expect(rc.processDryRun(ctx, dryRunRule, nodeList)).To(Succeed())
+
+			nre := getNRE(node.Name)
+			Expect(nre.Status.Rules).To(HaveLen(1))
+			Expect(nre.Status.Rules[0].DryRun).To(BeTrue())
+			Expect(nre.Status.Rules[0].Reason).To(Equal("DryRun"))
+
+			By("leaving the Node's taint in place")
+			updated := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: node.Name}, updated)).To(Succeed())
+			Expect(updated.Spec.Taints).To(ContainElement(rule.Spec.Taint))
 		})
 
 		It("E3 — RuleReconciler.reconcileDelete drops the rule from NRE even when no taint is present", func() {
