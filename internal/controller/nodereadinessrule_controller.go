@@ -400,13 +400,7 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	anySatisfied := false
 
 	for _, condReq := range rule.Spec.Conditions {
-		effectiveStatus, conditionFound := r.getConditionStatus(
-			node,
-			condReq.Type,
-			condReq.GetDefaultStatus(),
-		)
-		satisfied := effectiveStatus == condReq.RequiredStatus
-
+		result, satisfied := r.evaluateCondition(node, condReq)
 		if !satisfied {
 			allSatisfied = false
 			metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, condReq.Type).Inc()
@@ -414,23 +408,11 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 			anySatisfied = true
 		}
 
-		// observedStatus is the condition status of a node without applying the default
-		// fallback in case the condition is not found.
-		observedStatus := effectiveStatus
-		if !conditionFound {
-			observedStatus = corev1.ConditionUnknown
-		}
-
-		conditionResults = append(conditionResults, readinessv1alpha1.ConditionEvaluationResult{
-			Type:           condReq.Type,
-			CurrentStatus:  observedStatus,
-			RequiredStatus: condReq.RequiredStatus,
-			DefaultStatus:  condReq.GetDefaultStatus(),
-		})
+		conditionResults = append(conditionResults, result)
 
 		log.V(1).Info("Condition evaluation", "node", node.Name, "rule", rule.Name,
-			"conditionType", condReq.Type, "observed", observedStatus,
-			"effective", effectiveStatus, "required", condReq.RequiredStatus,
+			"conditionType", result.Type, "observed", result.CurrentStatus,
+			"effective", result.EffectiveStatus, "required", result.RequiredStatus,
 			"satisfied", satisfied)
 	}
 

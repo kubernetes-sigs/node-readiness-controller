@@ -310,6 +310,14 @@ type ConditionEvaluationResult struct {
 	// +kubebuilder:validation:Enum=True;False;Unknown
 	CurrentStatus corev1.ConditionStatus `json:"currentStatus,omitempty"`
 
+	// effectiveStatus is the resolved condition status used to evaluate the rule
+	// against requiredStatus, one of True, False, Unknown. It equals currentStatus
+	// when the condition is present on the Node, or defaultStatus when absent.
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=True;False;Unknown
+	EffectiveStatus corev1.ConditionStatus `json:"effectiveStatus,omitempty"`
+
 	// requiredStatus is the status value defined in the rule that must be matched, one of True, False, Unknown.
 	//
 	// +required
