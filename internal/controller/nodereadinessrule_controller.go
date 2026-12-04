@@ -924,6 +924,13 @@ func (r *RuleReadinessController) processDryRun(ctx context.Context, rule *readi
 		if missingConditions > 0 {
 			riskyOps++
 		}
+
+		// Refresh the node's NRE so its entry for this rule switches to dry-run
+		// form now, rather than on the node's next event. This mirrors the
+		// enforced path in processAllNodesForRule.
+		if r.EnableNRE {
+			r.updateNREForNode(ctx, &node)
+		}
 	}
 
 	// Build summary
