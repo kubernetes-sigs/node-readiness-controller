@@ -22,9 +22,11 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -39,47 +41,64 @@ import (
 // node using the current rule cache. It is called as a side-effect from both
 // NodeReconciler.Reconcile (after processing the node against all rules) and
 // RuleReconciler.Reconcile (after processing all nodes for the changed rule).
-func (r *RuleReadinessController) updateNREForNode(ctx context.Context, node *corev1.Node) {
+//
+// Because both reconcilers can update the same NodeReadinessEvaluation concurrently,
+// status writes use optimistic locking and retry on conflict so concurrent updates
+// do not overwrite each other or leave stale timestamps.
+func (r *RuleReadinessController) updateNREForNode(ctx context.Context, node *corev1.Node) error {
 	log := ctrl.LoggerFrom(ctx)
 
-	nre, err := r.ensureNRE(ctx, node)
-	if err != nil {
-		log.Error(err, "Failed to ensure NRE for node", "node", node.Name)
-		return
-	}
-
-	// Evaluate all applicable rules from the shared cache.
-	applicableRules := r.getApplicableRulesForNode(ctx, node)
-	log.V(4).Info("Evaluating rules for NRE", "node", node.Name, "ruleCount", len(applicableRules))
-
-	// Snapshot the previous rules slice for timestamp carry-forward BEFORE
-	// clearing it. buildRuleEvaluation reads from this snapshot via nre.Status.Rules,
-	// so it must not be cleared until after all evaluations are complete.
-	prevRules := make([]readinessv1alpha1.RuleEvaluation, len(nre.Status.Rules))
-	copy(prevRules, nre.Status.Rules)
-
-	patch := client.MergeFrom(nre.DeepCopy())
-
-	// Rebuild the full rules slice from scratch on every reconcile.
-	// listType=atomic means the controller owns the whole slice.
-	newRules := make([]readinessv1alpha1.RuleEvaluation, 0, len(applicableRules))
-	for _, rule := range applicableRules {
-		if !rule.DeletionTimestamp.IsZero() || rule.Spec.DryRun {
-			continue
+	var updatedNRE *readinessv1alpha1.NodeReadinessEvaluation
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		nre, err := r.ensureNRE(ctx, node)
+		if err != nil {
+			return err
 		}
-		ruleEval := r.buildRuleEvaluation(ctx, node, rule, prevRules)
-		newRules = append(newRules, ruleEval)
-	}
-	nre.Status.Rules = newRules
 
-	recomputeNREStatus(&nre.Status)
+		// Evaluate all applicable rules from the shared cache.
+		applicableRules := r.getApplicableRulesForNode(ctx, node)
+		log.V(4).Info("Evaluating rules for NRE", "node", node.Name, "ruleCount", len(applicableRules))
 
-	if err := r.Status().Patch(ctx, nre, patch); err != nil {
+		// Snapshot the previous rules slice for timestamp carry-forward BEFORE
+		// clearing it. buildRuleEvaluation reads from this snapshot via prevRules,
+		// so it must not be cleared until after all evaluations are complete.
+		prevRules := make([]readinessv1alpha1.RuleEvaluation, len(nre.Status.Rules))
+		copy(prevRules, nre.Status.Rules)
+
+		stored := nre.DeepCopy()
+
+		// Rebuild the full rules slice from scratch on every reconcile.
+		// listType=atomic means the controller owns the whole slice.
+		newRules := make([]readinessv1alpha1.RuleEvaluation, 0, len(applicableRules))
+		for _, rule := range applicableRules {
+			if !rule.DeletionTimestamp.IsZero() || rule.Spec.DryRun {
+				continue
+			}
+			ruleEval := r.buildRuleEvaluation(ctx, node, rule, prevRules)
+			newRules = append(newRules, ruleEval)
+		}
+		nre.Status.Rules = newRules
+
+		recomputeNREStatus(&nre.Status)
+
+		if apiequality.Semantic.DeepEqual(stored.Status, nre.Status) {
+			updatedNRE = nre
+			return nil
+		}
+
+		if err := r.Status().Patch(ctx, nre, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+
+		updatedNRE = nre
+		return nil
+	}); err != nil {
 		log.Error(err, "Failed to patch NRE status", "node", node.Name)
-		return
+		return err
 	}
 
-	log.V(4).Info("Updated NRE", "node", node.Name, "rules", len(nre.Status.Rules), "state", nre.Status.State)
+	log.V(4).Info("Updated NRE", "node", node.Name, "rules", len(updatedNRE.Status.Rules), "state", updatedNRE.Status.State)
+	return nil
 }
 
 // ensureNRE fetches the NRE for the node, creating it (with ownerReference) if

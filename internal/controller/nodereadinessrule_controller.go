@@ -229,11 +229,17 @@ func (r *RuleReconciler) reconcileDelete(ctx context.Context, rule *readinessv1a
 	// Refresh the NRE of every node the rule applied to so the
 	// deleted rule's entry is dropped even when there was no taint to remove.
 	if r.Controller.EnableNRE {
+		var nreErrs []error
 		for i := range nodeList.Items {
 			node := &nodeList.Items[i]
 			if r.Controller.ruleAppliesTo(ctx, rule, node) {
-				r.Controller.updateNREForNode(ctx, node)
+				if err := r.Controller.updateNREForNode(ctx, node); err != nil {
+					nreErrs = append(nreErrs, err)
+				}
 			}
+		}
+		if err := errors.Join(nreErrs...); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
@@ -371,7 +377,9 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 		}
 
 		if r.EnableNRE {
-			r.updateNREForNode(ctx, &node)
+			if err := r.updateNREForNode(ctx, &node); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 
