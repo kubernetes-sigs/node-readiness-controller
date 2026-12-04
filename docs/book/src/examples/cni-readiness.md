@@ -54,6 +54,9 @@ spec:
             value: "projectcalico.org/CalicoReady"
 ```
 
+> [!TIP]
+> Notice the `tolerations` field allowing the reporter to schedule on tainted nodes during node bootstrap. When the [Auto-Tolerating DaemonSets](../user-guide/auto-tolerate-daemonsets.md) admission policy is enabled, the API server injects these readiness tolerations automatically into DaemonSets, removing the need for manual configuration.
+
 ### 2. Grant Permissions (RBAC)
 
 The reporter needs permission to update the Node object's status.
