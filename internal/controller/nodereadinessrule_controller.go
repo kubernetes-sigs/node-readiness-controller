@@ -226,12 +226,12 @@ func (r *RuleReconciler) reconcileDelete(ctx context.Context, rule *readinessv1a
 	log.V(3).Info("Removing the rule from cache")
 	r.Controller.removeRuleFromCache(ctx, rule.Name)
 
-	// Refresh the NRE of every node the rule applied to so the
+	// Refresh the NRE of every node the rule applied to or previously tracked so the
 	// deleted rule's entry is dropped even when there was no taint to remove.
 	if r.Controller.EnableNRE {
 		for i := range nodeList.Items {
 			node := &nodeList.Items[i]
-			if r.Controller.ruleAppliesTo(ctx, rule, node) {
+			if r.Controller.ruleAppliesTo(ctx, rule, node) || ruleTrackedNode(rule, node.Name) {
 				r.Controller.updateNREForNode(ctx, node)
 			}
 		}
@@ -326,14 +326,44 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 	log.Info("Processing all nodes for rule", "rule", rule.Name, "totalNodes", len(nodeList.Items))
 
 	delta := nodeStatusDelta{
-		evaluations: make(map[string]readinessv1alpha1.NodeEvaluation),
-		failures:    make(map[string]*readinessv1alpha1.NodeFailure),
+		evaluations:  make(map[string]readinessv1alpha1.NodeEvaluation),
+		failures:     make(map[string]*readinessv1alpha1.NodeFailure),
+		removedNodes: make(map[string]struct{}),
 	}
 
 	var appliedNodes []string
 	var errs []error
 	for _, node := range nodeList.Items {
 		if !r.ruleAppliesTo(ctx, rule, &node) {
+			if !ruleTrackedNode(rule, node.Name) {
+				continue
+			}
+
+			log.Info("Node exited rule scope, cleaning up", "rule", rule.Name, "node", node.Name)
+			if !rule.Spec.DryRun && r.hasTaintBySpec(&node, rule.Spec.Taint) && !r.anotherRuleManagesTaintOnNode(ctx, &node, rule.Spec.Taint, rule.Name) {
+				if err := r.removeTaintBySpec(ctx, &node, rule.Spec.Taint, rule.Name); err != nil {
+					log.Error(err, "Failed to remove taint from node exiting rule scope", "rule", rule.Name, "node", node.Name)
+					r.recordNodeFailure(rule, node.Name, string(metrics.FailureReasonRemoveTaintError), err.Error())
+					metrics.Failures.WithLabelValues(rule.Name, string(metrics.FailureReasonRemoveTaintError)).Inc()
+					errs = append(errs, fmt.Errorf("failed to remove taint from out-of-scope node %s: %w", node.Name, err))
+					// Keep the node tracked so a subsequent reconcile retries taint cleanup.
+					appliedNodes = append(appliedNodes, node.Name)
+					for _, f := range rule.Status.FailedNodes {
+						if f.NodeName == node.Name {
+							failure := f
+							delta.failures[node.Name] = &failure
+							break
+						}
+					}
+					continue
+				}
+				metrics.TaintOperations.WithLabelValues(rule.Name, string(metrics.TaintOperationRemove)).Inc()
+			}
+
+			delta.removedNodes[node.Name] = struct{}{}
+			if r.EnableNRE {
+				r.updateNREForNode(ctx, &node)
+			}
 			continue
 		}
 
@@ -376,6 +406,9 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 	}
 
 	// Update status
+	if len(delta.removedNodes) > 0 {
+		applyNodeStatusDelta(rule, nodeStatusDelta{removedNodes: delta.removedNodes})
+	}
 	rule.Status.ObservedGeneration = rule.Generation
 	rule.Status.AppliedNodes = appliedNodes
 
@@ -588,6 +621,58 @@ func (r *RuleReadinessController) updateNodeEvaluationStatus(
 	nodeEval.ConditionResults = conditionResults
 	nodeEval.TaintStatus = taintStatus
 	nodeEval.LastEvaluationTime = metav1.Now()
+}
+
+// getOutOfScopeTrackedRulesForNode returns cached active rules that no longer
+// match node's labels but still track node in their status.
+func (r *RuleReadinessController) getOutOfScopeTrackedRulesForNode(ctx context.Context, node *corev1.Node) []*readinessv1alpha1.NodeReadinessRule {
+	r.ruleCacheMutex.RLock()
+	defer r.ruleCacheMutex.RUnlock()
+
+	var outOfScopeRules []*readinessv1alpha1.NodeReadinessRule
+	for _, rule := range r.ruleCache {
+		if !rule.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if r.ruleAppliesTo(ctx, rule, node) {
+			continue
+		}
+		if ruleTrackedNode(rule, node.Name) {
+			outOfScopeRules = append(outOfScopeRules, rule.DeepCopy())
+		}
+	}
+
+	return outOfScopeRules
+}
+
+// anotherRuleManagesTaintOnNode reports whether any active (non-deleting, non-DryRun)
+// cached rule other than excludeRuleName currently applies to node and manages the
+// same taint (Key and Effect).
+func (r *RuleReadinessController) anotherRuleManagesTaintOnNode(
+	ctx context.Context,
+	node *corev1.Node,
+	taintSpec corev1.Taint,
+	excludeRuleName string,
+) bool {
+	r.ruleCacheMutex.RLock()
+	defer r.ruleCacheMutex.RUnlock()
+
+	for _, other := range r.ruleCache {
+		if other.Name == excludeRuleName {
+			continue
+		}
+		if !other.DeletionTimestamp.IsZero() || other.Spec.DryRun {
+			continue
+		}
+		if other.Spec.Taint.Key != taintSpec.Key || other.Spec.Taint.Effect != taintSpec.Effect {
+			continue
+		}
+		if r.ruleAppliesTo(ctx, other, node) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // getApplicableRulesForNode returns all rules applicable to a node.
@@ -814,6 +899,24 @@ func (r *RuleReadinessController) removeRuleFromCache(ctx context.Context, ruleN
 	log.Info("Removed rule from cache", "rule", ruleName, "totalRules", len(r.ruleCache))
 }
 
+// syncRuleStatusInCache updates the cached rule's Status if the rule is currently
+// present in ruleCache and its Generation is not older than the cached entry.
+// This ensures NodeReconciler sees up-to-date NodeEvaluations and AppliedNodes
+// without resurrecting a deleted rule or overwriting a newer cached Spec.
+func (r *RuleReadinessController) syncRuleStatusInCache(updated *readinessv1alpha1.NodeReadinessRule) {
+	r.ruleCacheMutex.Lock()
+	defer r.ruleCacheMutex.Unlock()
+
+	cached, exists := r.ruleCache[updated.Name]
+	if !exists || updated.Generation < cached.Generation {
+		return
+	}
+	cachedCopy := cached.DeepCopy()
+	cachedCopy.Status = *updated.Status.DeepCopy()
+	cachedCopy.ResourceVersion = updated.ResourceVersion
+	r.ruleCache[updated.Name] = cachedCopy
+}
+
 // patchRuleStatusWithOptimisticLock fetches the latest NodeReadinessRule, and apply mutate status
 // changes to it. It then patches the result to API with an optimistic-locked JSON merge patch. mutate
 // should return false if it made no changes, to skip an unnecessary Patch call.
@@ -828,7 +931,8 @@ func (r *RuleReadinessController) patchRuleStatusWithOptimisticLock(
 	ruleName string,
 	mutate func(latest *readinessv1alpha1.NodeReadinessRule),
 ) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	var updatedRule *readinessv1alpha1.NodeReadinessRule
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latestRule := &readinessv1alpha1.NodeReadinessRule{}
 		if err := r.Get(ctx, client.ObjectKey{Name: ruleName}, latestRule); err != nil {
 			return err
@@ -838,11 +942,20 @@ func (r *RuleReadinessController) patchRuleStatusWithOptimisticLock(
 		mutate(latestRule)
 
 		if apiequality.Semantic.DeepEqual(stored.Status, latestRule.Status) {
+			updatedRule = latestRule
 			return nil
 		}
 
-		return r.Status().Patch(ctx, latestRule, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}))
+		if err := r.Status().Patch(ctx, latestRule, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+		updatedRule = latestRule
+		return nil
 	})
+	if err == nil && updatedRule != nil {
+		r.syncRuleStatusInCache(updatedRule)
+	}
+	return err
 }
 
 // updateRuleStatus updates the status of a NodeReadinessRule. delta carries the per-node
@@ -954,9 +1067,14 @@ func (r *RuleReadinessController) processDryRun(ctx context.Context, rule *readi
 	return nil
 }
 
-// cleanupTaintsForRule removes taints managed by this rule from all applicable nodes.
+// cleanupTaintsForRule removes taints managed by this rule from all applicable
+// or previously tracked nodes.
 func (r *RuleReadinessController) cleanupTaintsForRule(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, nodeList *corev1.NodeList) error {
 	log := ctrl.LoggerFrom(ctx)
+
+	if rule.Spec.DryRun {
+		return nil
+	}
 
 	selector, err := parseNodeSelector(rule)
 	if err != nil {
@@ -966,12 +1084,20 @@ func (r *RuleReadinessController) cleanupTaintsForRule(ctx context.Context, rule
 
 	var errMsgs []string
 	for _, node := range nodeList.Items {
-		if !selector.Matches(labels.Set(node.Labels)) {
+		if !selector.Matches(labels.Set(node.Labels)) && !ruleTrackedNode(rule, node.Name) {
 			continue
 		}
 
 		// Check if node has the taint managed by this rule
 		if r.hasTaintBySpec(&node, rule.Spec.Taint) {
+			if r.anotherRuleManagesTaintOnNode(ctx, &node, rule.Spec.Taint, rule.Name) {
+				log.V(2).Info("Skipping taint removal during rule cleanup because another active rule manages the taint",
+					"node", node.Name,
+					"rule", rule.Name,
+					"taint", rule.Spec.Taint.Key)
+				continue
+			}
+
 			log.Info("Removing taint from node during rule cleanup",
 				"node", node.Name,
 				"rule", rule.Name,
