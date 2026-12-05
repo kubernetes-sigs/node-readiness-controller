@@ -1043,12 +1043,12 @@ const (
 	DefaultConfigMapName = "readiness-taints"
 )
 
-// ExtractReadinessTaints returns a sorted, unique list of NoSchedule taint keys
-// prefixed with 'readiness.k8s.io/' from active rules.
+// extractReadinessTaints returns a sorted, unique list of NoSchedule taint keys
+// prefixed with 'readiness.k8s.io/' from active, non-dry-run rules.
 func extractReadinessTaints(rules []readinessv1alpha1.NodeReadinessRule) []string {
 	taintKeysSet := make(map[string]struct{})
 	for _, rule := range rules {
-		if !rule.DeletionTimestamp.IsZero() {
+		if !rule.DeletionTimestamp.IsZero() || rule.Spec.DryRun {
 			continue
 		}
 		key := rule.Spec.Taint.Key

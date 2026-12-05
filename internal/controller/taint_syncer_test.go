@@ -98,6 +98,17 @@ func TestExtractReadinessTaints(t *testing.T) {
 				},
 			},
 		},
+		{
+			// Dry-run rule - should be excluded
+			ObjectMeta: metav1.ObjectMeta{Name: "dry-run-rule"},
+			Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+				DryRun: true,
+				Taint: corev1.Taint{
+					Key:    "readiness.k8s.io/dry-run-ready",
+					Effect: corev1.TaintEffectNoSchedule,
+				},
+			},
+		},
 	}
 
 	taints := extractReadinessTaints(rules)
@@ -173,7 +184,52 @@ func TestSyncTaintsConfigMap(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(cm.Data["taint-keys"]).To(Equal("readiness.k8s.io/cni-ready,readiness.k8s.io/csi-ready"))
 
-	// 4. Mark rule2 for deletion: with a finalizer, Delete sets DeletionTimestamp
+	// 4. Add dry-run rule and sync: dry-run taint must not appear in ConfigMap
+	dryRunRule := &readinessv1alpha1.NodeReadinessRule{
+		ObjectMeta: metav1.ObjectMeta{Name: "dry-run-rule"},
+		Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+			DryRun: true,
+			Taint: corev1.Taint{
+				Key:    "readiness.k8s.io/dry-run-ready",
+				Effect: corev1.TaintEffectNoSchedule,
+			},
+		},
+	}
+	err = fakeClient.Create(ctx, dryRunRule)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = controller.syncTaintsConfigMap(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = fakeClient.Get(ctx, client.ObjectKey{Name: DefaultConfigMapName, Namespace: "test-ns"}, cm)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(cm.Data["taint-keys"]).To(Equal("readiness.k8s.io/cni-ready,readiness.k8s.io/csi-ready"))
+
+	// 5. Switch rule2 to dry-run: its taint key must be removed from ConfigMap
+	err = fakeClient.Get(ctx, client.ObjectKey{Name: "rule2"}, rule2)
+	g.Expect(err).NotTo(HaveOccurred())
+	rule2.Spec.DryRun = true
+	err = fakeClient.Update(ctx, rule2)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = controller.syncTaintsConfigMap(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = fakeClient.Get(ctx, client.ObjectKey{Name: DefaultConfigMapName, Namespace: "test-ns"}, cm)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(cm.Data["taint-keys"]).To(Equal("readiness.k8s.io/cni-ready"))
+
+	// Restore rule2 to active before testing deletion
+	err = fakeClient.Get(ctx, client.ObjectKey{Name: "rule2"}, rule2)
+	g.Expect(err).NotTo(HaveOccurred())
+	rule2.Spec.DryRun = false
+	err = fakeClient.Update(ctx, rule2)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = controller.syncTaintsConfigMap(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// 6. Mark rule2 for deletion: with a finalizer, Delete sets DeletionTimestamp
 	err = fakeClient.Delete(ctx, rule2)
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -184,7 +240,7 @@ func TestSyncTaintsConfigMap(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(cm.Data["taint-keys"]).To(Equal("readiness.k8s.io/cni-ready"))
 
-	// 5. Remove finalizer from rule2 and delete rule1: all rules deleted -> empty string
+	// 7. Remove finalizer from rule2 and delete rule1: all remaining active rules deleted -> empty string
 	err = fakeClient.Get(ctx, client.ObjectKey{Name: "rule2"}, rule2)
 	g.Expect(err).NotTo(HaveOccurred())
 	rule2.Finalizers = nil
