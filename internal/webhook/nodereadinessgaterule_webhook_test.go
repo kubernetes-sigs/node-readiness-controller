@@ -548,14 +548,20 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				Expect(err).NotTo(HaveOccurred())
 			})
 
-			It("should still validate a spec change", func() {
+			It("should allow flipping dryRun, the only mutable spec field", func() {
 				oldRule := ruleB.DeepCopy()
 				newRule := oldRule.DeepCopy()
 				newRule.Spec.DryRun = true
 
-				_, err := webhook.ValidateUpdate(ctx, oldRule, newRule)
+				warnings, err := webhook.ValidateUpdate(ctx, oldRule, newRule)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(warnings).To(BeNil())
+			})
+
+			It("should still reject creating a rule that conflicts", func() {
+				_, err := webhook.ValidateCreate(ctx, newConflictingRule("rule-c"))
 				Expect(err).To(HaveOccurred())
-				Expect(err.Error()).To(ContainSubstring("conflicts with existing rule 'rule-a'"))
+				Expect(err.Error()).To(ContainSubstring("conflicts with existing rule"))
 			})
 		})
 

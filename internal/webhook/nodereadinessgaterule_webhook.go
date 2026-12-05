@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -174,21 +173,18 @@ func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *rea
 	return warnings, nil
 }
 
-func (w *NodeReadinessRuleWebhook) ValidateUpdate(ctx context.Context, oldRule, newRule *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
-	// Nothing in the spec changed (metadata-only update, or the controller removing
-	// the cleanup finalizer from a rule being deleted), so this update cannot
-	// introduce a new taint conflict. Validating it anyway lets a conflicting pair
-	// of rules block each other's deletion and finalizer removal, which leaves the
-	// rule stuck in Terminating. Spec changes are still fully validated.
-	if apiequality.Semantic.DeepEqual(oldRule.Spec, newRule.Spec) {
-		return nil, nil
-	}
-
-	// Update validations are handled at the API level, so we can skip them here to avoid redundant checks.
-	if allErrs := w.validateNodeReadinessRule(ctx, newRule, true); len(allErrs) > 0 {
-		return nil, fmt.Errorf("validation failed: %v", allErrs)
-	}
-
+func (w *NodeReadinessRuleWebhook) ValidateUpdate(_ context.Context, _, _ *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
+	// Updates need no webhook validation. The CRD marks every spec field except
+	// dryRun as immutable (conditions, enforcementMode, conditionPolicy,
+	// nodeSelector, taint key, effect and value), and the API server enforces that
+	// before this webhook runs. The checks below only depend on the immutable
+	// fields: the node selector and the taint key and effect. They were already
+	// applied on create, and an update cannot change their result.
+	//
+	// Running them on update would also let two rules that already conflict (for
+	// example created while the webhook was off) block each other's updates,
+	// including the controller removing the cleanup finalizer from a rule being
+	// deleted, which leaves the rule stuck in Terminating.
 	return nil, nil
 }
 
