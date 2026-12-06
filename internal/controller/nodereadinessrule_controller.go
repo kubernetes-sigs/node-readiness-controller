@@ -1043,12 +1043,30 @@ const (
 	DefaultConfigMapName = "readiness-taints"
 )
 
+// hasPresentTaint reports whether the rule's status still records at least one
+// node with the rule's taint present.
+func hasPresentTaint(rule *readinessv1alpha1.NodeReadinessRule) bool {
+	for _, eval := range rule.Status.NodeEvaluations {
+		if eval.TaintStatus == readinessv1alpha1.TaintStatusPresent {
+			return true
+		}
+	}
+	return false
+}
+
 // extractReadinessTaints returns a sorted, unique list of NoSchedule taint keys
-// prefixed with 'readiness.k8s.io/' from active, non-dry-run rules.
+// prefixed with 'readiness.k8s.io/' from active rules (or dry-run rules that
+// still have a previously applied taint present on a node).
 func extractReadinessTaints(rules []readinessv1alpha1.NodeReadinessRule) []string {
 	taintKeysSet := make(map[string]struct{})
-	for _, rule := range rules {
-		if !rule.DeletionTimestamp.IsZero() || rule.Spec.DryRun {
+	for i := range rules {
+		rule := &rules[i]
+		if !rule.DeletionTimestamp.IsZero() {
+			continue
+		}
+		// Skip dry-run rules unless they still have a taint present from earlier
+		// enforcement, so new DaemonSets can still schedule onto tainted nodes.
+		if rule.Spec.DryRun && !hasPresentTaint(rule) {
 			continue
 		}
 		key := rule.Spec.Taint.Key
