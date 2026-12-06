@@ -2027,6 +2027,78 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			Expect(err.Error()).To(ContainSubstring("taint value is immutable"))
 		})
 
+		It("should reject attempts to clear taint.value", func() {
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "immutability-test-rule"}, updatedRule)).To(Succeed())
+			updatedRule.Spec.Taint.Value = ""
+			err := k8sClient.Update(ctx, updatedRule)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("taint value is immutable"))
+			Expect(err.Error()).NotTo(ContainSubstring("no such key"))
+		})
+
+		It("should reject attempts to add taint.value when omitted on creation", func() {
+			omittedRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "immutability-test-rule-omitted-add",
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    "readiness.k8s.io/immutable-omitted-add",
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{"test": "immutable"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, omittedRule)).To(Succeed())
+			defer func() {
+				_ = k8sClient.Delete(ctx, omittedRule)
+			}()
+
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: omittedRule.Name}, updatedRule)).To(Succeed())
+			updatedRule.Spec.Taint.Value = "added-value"
+			err := k8sClient.Update(ctx, updatedRule)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("taint value is immutable"))
+		})
+
+		It("should allow updating mutable fields when taint.value remains omitted", func() {
+			omittedRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "immutability-test-rule-omitted-noop",
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    "readiness.k8s.io/immutable-omitted-noop",
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{"test": "immutable"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, omittedRule)).To(Succeed())
+			defer func() {
+				_ = k8sClient.Delete(ctx, omittedRule)
+			}()
+
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: omittedRule.Name}, updatedRule)).To(Succeed())
+			updatedRule.Spec.DryRun = true
+			Expect(k8sClient.Update(ctx, updatedRule)).To(Succeed())
+		})
+
 		It("should reject attempts to change conditions", func() {
 			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "immutability-test-rule"}, updatedRule)).To(Succeed())
@@ -2297,7 +2369,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			Expect(updatedRule.Status.ObservedGeneration).To(Equal(initialGeneration))
 
 			By("Updating rule spec to trigger generation increment")
-			updatedRule.Spec.Taint.Value = "new-value"
+			updatedRule.Spec.DryRun = true
 			Expect(k8sClient.Update(ctx, updatedRule)).To(Succeed())
 
 			By("Running reconciliation after spec change")

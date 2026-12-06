@@ -264,7 +264,8 @@ spec:
                 - message: taint effect is immutable
                   rule: '!has(oldSelf.effect) || self.effect == oldSelf.effect'
                 - message: taint value is immutable
-                  rule: '!has(oldSelf.value) || self.value == oldSelf.value'
+                  rule: '(!has(oldSelf.value) ? '''' : oldSelf.value) == (!has(self.value)
+                    ? '''' : self.value)'
             required:
             - conditions
             - enforcementMode
