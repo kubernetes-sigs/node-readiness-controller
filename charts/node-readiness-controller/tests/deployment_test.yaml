@@ -145,6 +145,24 @@ tests:
           path: spec.template.spec.containers[0].args
           content: "--pprof-bind-address=:6060"
 
+  - it: does not pass zap-devel by default
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --zap-devel=false
+
+  - it: passes zap-devel=false when development logging is disabled
+    set:
+      controller:
+        logging:
+          development: false
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --zap-devel=false
+
   - it: does not pass leader-election-namespace by default
     template: templates/deployment.yaml
     asserts:
