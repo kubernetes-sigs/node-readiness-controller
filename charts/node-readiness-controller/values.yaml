@@ -98,8 +98,9 @@ controller:
   # -- Logging settings for the controller.
   logging:
     # -- Run the zap logger in development mode, with human-friendly console
-    # output. Set to false for production structured JSON log lines.
-    development: true
+    # output. Defaults to false, the production setting (structured JSON log
+    # lines). Set to true only for local development.
+    development: false
 
 rbac:
   create: true
