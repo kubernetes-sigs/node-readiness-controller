@@ -95,6 +95,11 @@ controller:
   enableNodeStateMetrics: false
   # -- Bind address for the pprof endpoint. Leave empty to disable.
   pprofBindAddress: ""
+  # -- Logging settings for the controller.
+  logging:
+    # -- Run the zap logger in development mode, with human-friendly console
+    # output. Set to false for production structured JSON log lines.
+    development: true
 
 rbac:
   create: true

@@ -78,6 +78,9 @@ spec:
             {{- if .Values.controller.pprofBindAddress }}
             - --pprof-bind-address={{ .Values.controller.pprofBindAddress }}
             {{- end }}
+            {{- if not .Values.controller.logging.development }}
+            - --zap-devel=false
+            {{- end }}
           {{- if or (include "node-readiness-controller.healthProbeEnabled" .) .Values.webhook.enabled }}
           ports:
             {{- if include "node-readiness-controller.healthProbeEnabled" . }}
