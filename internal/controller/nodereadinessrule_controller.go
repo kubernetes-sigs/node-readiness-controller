@@ -1054,19 +1054,53 @@ func hasPresentTaint(rule *readinessv1alpha1.NodeReadinessRule) bool {
 	return false
 }
 
+// hasDryRunRuleWithPresentTaint reports whether any cached dry-run rule still
+// records a previously applied taint in its status.
+func (r *RuleReadinessController) hasDryRunRuleWithPresentTaint() bool {
+	r.ruleCacheMutex.RLock()
+	defer r.ruleCacheMutex.RUnlock()
+
+	for _, rule := range r.ruleCache {
+		if rule.DeletionTimestamp.IsZero() && rule.Spec.DryRun && hasPresentTaint(rule) {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleHasTaintOnMatchingNode reports whether any node matching rule's
+// NodeSelector currently carries the rule's taint.
+func ruleHasTaintOnMatchingNode(rule *readinessv1alpha1.NodeReadinessRule, nodes []corev1.Node) bool {
+	selector, err := parseNodeSelector(rule)
+	if err != nil {
+		return false
+	}
+	for i := range nodes {
+		if !selector.Matches(labels.Set(nodes[i].Labels)) {
+			continue
+		}
+		for _, taint := range nodes[i].Spec.Taints {
+			if taint.Key == rule.Spec.Taint.Key && taint.Effect == rule.Spec.Taint.Effect {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // extractReadinessTaints returns a sorted, unique list of NoSchedule taint keys
 // prefixed with 'readiness.k8s.io/' from active rules (or dry-run rules that
-// still have a previously applied taint present on a node).
-func extractReadinessTaints(rules []readinessv1alpha1.NodeReadinessRule) []string {
+// still have a previously applied taint present on a matching node).
+func extractReadinessTaints(rules []readinessv1alpha1.NodeReadinessRule, nodes []corev1.Node) []string {
 	taintKeysSet := make(map[string]struct{})
 	for i := range rules {
 		rule := &rules[i]
 		if !rule.DeletionTimestamp.IsZero() {
 			continue
 		}
-		// Skip dry-run rules unless they still have a taint present from earlier
-		// enforcement, so new DaemonSets can still schedule onto tainted nodes.
-		if rule.Spec.DryRun && !hasPresentTaint(rule) {
+		// Skip dry-run rules unless they still have a taint present on a matching
+		// node from earlier enforcement, so new DaemonSets can schedule onto it.
+		if rule.Spec.DryRun && (!hasPresentTaint(rule) || !ruleHasTaintOnMatchingNode(rule, nodes)) {
 			continue
 		}
 		key := rule.Spec.Taint.Key
@@ -1097,7 +1131,20 @@ func (r *RuleReadinessController) syncTaintsConfigMap(ctx context.Context) error
 		return fmt.Errorf("failed to list NodeReadinessRules: %w", err)
 	}
 
-	taintKeys := extractReadinessTaints(ruleList.Items)
+	var nodes []corev1.Node
+	for i := range ruleList.Items {
+		rule := &ruleList.Items[i]
+		if rule.DeletionTimestamp.IsZero() && rule.Spec.DryRun && hasPresentTaint(rule) {
+			var nodeList corev1.NodeList
+			if err := r.List(ctx, &nodeList); err != nil {
+				return fmt.Errorf("failed to list Nodes: %w", err)
+			}
+			nodes = nodeList.Items
+			break
+		}
+	}
+
+	taintKeys := extractReadinessTaints(ruleList.Items, nodes)
 	taintKeysStr := strings.Join(taintKeys, ",")
 
 	namespace := r.configMapNamespace

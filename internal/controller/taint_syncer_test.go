@@ -25,9 +25,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	readinessv1alpha1 "sigs.k8s.io/node-readiness-controller/api/v1alpha1"
 )
@@ -126,7 +128,7 @@ func TestExtractReadinessTaints(t *testing.T) {
 			},
 		},
 		{
-			// Dry-run rule switched from active with a retained taint - should be included
+			// Dry-run rule switched from active with a retained taint on a matching node - should be included
 			ObjectMeta: metav1.ObjectMeta{Name: "dry-run-retained-rule"},
 			Spec: readinessv1alpha1.NodeReadinessRuleSpec{
 				DryRun: true,
@@ -141,9 +143,38 @@ func TestExtractReadinessTaints(t *testing.T) {
 				},
 			},
 		},
+		{
+			// Dry-run rule whose status says Present, but no matching node carries the taint anymore - should be excluded
+			ObjectMeta: metav1.ObjectMeta{Name: "dry-run-untainted-rule"},
+			Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+				DryRun: true,
+				Taint: corev1.Taint{
+					Key:    "readiness.k8s.io/dry-run-untainted",
+					Effect: corev1.TaintEffectNoSchedule,
+				},
+			},
+			Status: readinessv1alpha1.NodeReadinessRuleStatus{
+				NodeEvaluations: []readinessv1alpha1.NodeEvaluation{
+					{NodeName: "node-1", TaintStatus: readinessv1alpha1.TaintStatusPresent},
+				},
+			},
+		},
 	}
 
-	taints := extractReadinessTaints(rules)
+	nodes := []corev1.Node{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+			Spec: corev1.NodeSpec{
+				Taints: []corev1.Taint{
+					{Key: "readiness.k8s.io/dry-run-retained", Effect: corev1.TaintEffectNoSchedule},
+					// Pre-existing taint matching dry-run-rule, which never entered enforcement.
+					{Key: "readiness.k8s.io/dry-run-ready", Effect: corev1.TaintEffectNoSchedule},
+				},
+			},
+		},
+	}
+
+	taints := extractReadinessTaints(rules, nodes)
 	g.Expect(taints).To(Equal([]string{
 		"readiness.k8s.io/dry-run-retained",
 		"readiness.k8s.io/network-ready",
@@ -178,6 +209,7 @@ func TestSyncTaintsConfigMap(t *testing.T) {
 		Client:             fakeClient,
 		Scheme:             scheme,
 		configMapNamespace: "test-ns",
+		ruleCache:          make(map[string]*readinessv1alpha1.NodeReadinessRule),
 	}
 
 	// 1. Initial sync: creates the ConfigMap
@@ -252,7 +284,18 @@ func TestSyncTaintsConfigMap(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(cm.Data["taint-keys"]).To(Equal("readiness.k8s.io/cni-ready"))
 
-	// 6. Switch rule2 to dry-run while a node still has its taint present: key must be retained
+	// 6. Switch rule2 to dry-run while a matching node still carries its taint: key must be retained
+	node1 := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+		Spec: corev1.NodeSpec{
+			Taints: []corev1.Taint{
+				{Key: "readiness.k8s.io/csi-ready", Effect: corev1.TaintEffectNoSchedule},
+			},
+		},
+	}
+	err = fakeClient.Create(ctx, node1)
+	g.Expect(err).NotTo(HaveOccurred())
+
 	err = fakeClient.Get(ctx, client.ObjectKey{Name: "rule2"}, rule2)
 	g.Expect(err).NotTo(HaveOccurred())
 	rule2.Status.NodeEvaluations = []readinessv1alpha1.NodeEvaluation{
@@ -260,6 +303,7 @@ func TestSyncTaintsConfigMap(t *testing.T) {
 	}
 	err = fakeClient.Update(ctx, rule2)
 	g.Expect(err).NotTo(HaveOccurred())
+	controller.updateRuleCache(ctx, rule2)
 
 	err = controller.syncTaintsConfigMap(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -268,14 +312,22 @@ func TestSyncTaintsConfigMap(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(cm.Data["taint-keys"]).To(Equal("readiness.k8s.io/cni-ready,readiness.k8s.io/csi-ready"))
 
-	// 7. Clear retained taint status while dry-run, then restore rule2 to active and verify csi-ready returns
-	err = fakeClient.Get(ctx, client.ObjectKey{Name: "rule2"}, rule2)
+	// 7. Manually untaint node-1 during dry-run (without touching rule2.Status.NodeEvaluations):
+	// NodeReconciler re-syncs the ConfigMap and drops csi-ready immediately.
+	err = fakeClient.Get(ctx, client.ObjectKey{Name: "node-1"}, node1)
 	g.Expect(err).NotTo(HaveOccurred())
-	rule2.Status.NodeEvaluations = nil
-	err = fakeClient.Update(ctx, rule2)
+	node1.Spec.Taints = nil
+	err = fakeClient.Update(ctx, node1)
 	g.Expect(err).NotTo(HaveOccurred())
 
-	err = controller.syncTaintsConfigMap(ctx)
+	nodeReconciler := &NodeReconciler{
+		Client:     fakeClient,
+		Scheme:     scheme,
+		Controller: controller,
+	}
+	_, err = nodeReconciler.Reconcile(ctx, reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: node1.Name},
+	})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	err = fakeClient.Get(ctx, client.ObjectKey{Name: DefaultConfigMapName, Namespace: "test-ns"}, cm)
@@ -287,6 +339,7 @@ func TestSyncTaintsConfigMap(t *testing.T) {
 	rule2.Spec.DryRun = false
 	err = fakeClient.Update(ctx, rule2)
 	g.Expect(err).NotTo(HaveOccurred())
+	controller.updateRuleCache(ctx, rule2)
 
 	err = controller.syncTaintsConfigMap(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
