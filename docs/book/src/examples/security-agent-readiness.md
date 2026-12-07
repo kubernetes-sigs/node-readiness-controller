@@ -51,14 +51,14 @@ To bridge the security agent's internal health signal to Kubernetes, we need to 
 
 #### Option A: Using Node Readiness Reporter Sidecar
 
-The reporter is deployed as a sidecar container in the Falco DaemonSet. This sidecar periodically checks Falco's local health endpoint (`http://localhost:8765/healthz`) and updates a Node Condition `falco.org/FalcoReady`.
+The reporter is deployed as a sidecar container in the Falco DaemonSet. This sidecar periodically checks Falco's local health endpoint (`http://localhost:8765/healthz`) and updates a Node Condition `falco.org/FalcoReady`. The accompanying RBAC (`nrr-variant/falco-rbac-node-status-rbac.yaml`) uses [Constrained Impersonation](../operations/security.md#constrained-impersonation-kep-5284) (KEP-5284, requires Kubernetes v1.35+) so each sidecar pod can only read and update the status of the node it runs on.
 
 **Patch your Falco DaemonSet:**
 
 ```yaml
 # security-agent-reporter-sidecar.yaml
 - name: security-status-patcher
-  image: registry.k8s.io/node-readiness-controller/node-readiness-reporter:v0.1.1
+  image: registry.k8s.io/node-readiness-controller/node-readiness-reporter:v0.6.0
   imagePullPolicy: IfNotPresent
   env:
     - name: NODE_NAME
@@ -71,6 +71,8 @@ The reporter is deployed as a sidecar container in the Falco DaemonSet. This sid
       value: "falco.org/FalcoReady"   # Update the right condition
     - name: CHECK_INTERVAL
       value: "5s"
+    - name: IMPERSONATE_NODE
+      value: "true"
   resources:
     limits:
       cpu: "10m"

@@ -27,7 +27,7 @@ spec:
       - operator: Exists
       containers:
       - name: cni-status-patcher
-        image: registry.k8s.io/node-readiness-controller/node-readiness-reporter:v0.1.1
+        image: registry.k8s.io/node-readiness-controller/node-readiness-reporter:v0.6.0
         imagePullPolicy: IfNotPresent
         securityContext:
           readOnlyRootFilesystem: true
@@ -51,6 +51,8 @@ spec:
             value: "projectcalico.org/CalicoReady"
           - name: CHECK_INTERVAL
             value: "5s"
+          - name: IMPERSONATE_NODE
+            value: "true"
         resources:
           limits:
             cpu: "10m"
