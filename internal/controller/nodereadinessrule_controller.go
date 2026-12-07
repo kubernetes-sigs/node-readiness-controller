@@ -1068,18 +1068,19 @@ func (r *RuleReadinessController) hasDryRunRuleWithPresentTaint() bool {
 	return false
 }
 
-// ruleHasTaintOnMatchingNode reports whether any node matching rule's
-// NodeSelector currently carries the rule's taint.
-func ruleHasTaintOnMatchingNode(rule *readinessv1alpha1.NodeReadinessRule, nodes []corev1.Node) bool {
-	selector, err := parseNodeSelector(rule)
-	if err != nil {
-		return false
-	}
-	for i := range nodes {
-		if !selector.Matches(labels.Set(nodes[i].Labels)) {
+// ruleHasLivePresentTaint reports whether any node recorded with
+// TaintStatusPresent in rule.Status.NodeEvaluations still exists and carries
+// the rule's taint (even if the node's labels changed during dry-run).
+func ruleHasLivePresentTaint(rule *readinessv1alpha1.NodeReadinessRule, nodesByName map[string]*corev1.Node) bool {
+	for _, eval := range rule.Status.NodeEvaluations {
+		if eval.TaintStatus != readinessv1alpha1.TaintStatusPresent {
 			continue
 		}
-		for _, taint := range nodes[i].Spec.Taints {
+		node, exists := nodesByName[eval.NodeName]
+		if !exists {
+			continue
+		}
+		for _, taint := range node.Spec.Taints {
 			if taint.Key == rule.Spec.Taint.Key && taint.Effect == rule.Spec.Taint.Effect {
 				return true
 			}
@@ -1090,17 +1091,25 @@ func ruleHasTaintOnMatchingNode(rule *readinessv1alpha1.NodeReadinessRule, nodes
 
 // extractReadinessTaints returns a sorted, unique list of NoSchedule taint keys
 // prefixed with 'readiness.k8s.io/' from active rules (or dry-run rules that
-// still have a previously applied taint present on a matching node).
+// still have a previously applied taint present on a node).
 func extractReadinessTaints(rules []readinessv1alpha1.NodeReadinessRule, nodes []corev1.Node) []string {
+	var nodesByName map[string]*corev1.Node
+	if len(nodes) > 0 {
+		nodesByName = make(map[string]*corev1.Node, len(nodes))
+		for i := range nodes {
+			nodesByName[nodes[i].Name] = &nodes[i]
+		}
+	}
+
 	taintKeysSet := make(map[string]struct{})
 	for i := range rules {
 		rule := &rules[i]
 		if !rule.DeletionTimestamp.IsZero() {
 			continue
 		}
-		// Skip dry-run rules unless they still have a taint present on a matching
-		// node from earlier enforcement, so new DaemonSets can schedule onto it.
-		if rule.Spec.DryRun && (!hasPresentTaint(rule) || !ruleHasTaintOnMatchingNode(rule, nodes)) {
+		// Skip dry-run rules unless a node recorded with TaintStatusPresent from
+		// earlier enforcement still carries the taint, so DaemonSets keep tolerating it.
+		if rule.Spec.DryRun && !ruleHasLivePresentTaint(rule, nodesByName) {
 			continue
 		}
 		key := rule.Spec.Taint.Key
