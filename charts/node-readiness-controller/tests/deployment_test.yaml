@@ -145,21 +145,21 @@ tests:
           path: spec.template.spec.containers[0].args
           content: "--pprof-bind-address=:6060"
 
-  - it: does not pass zap-devel by default
-    template: templates/deployment.yaml
-    asserts:
-      - notContains:
-          path: spec.template.spec.containers[0].args
-          content: --zap-devel=false
-
-  - it: passes zap-devel=false when development logging is disabled
-    set:
-      controller:
-        logging:
-          development: false
+  - it: passes zap-devel=false by default (production logging)
     template: templates/deployment.yaml
     asserts:
       - contains:
+          path: spec.template.spec.containers[0].args
+          content: --zap-devel=false
+
+  - it: does not pass zap-devel when development logging is enabled
+    set:
+      controller:
+        logging:
+          development: true
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
           path: spec.template.spec.containers[0].args
           content: --zap-devel=false
 
