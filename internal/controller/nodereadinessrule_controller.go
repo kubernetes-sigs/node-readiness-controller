@@ -478,7 +478,16 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 
 	var err error
 
+	var requiredBy string
+	if shouldRemoveTaint && currentlyHasTaint {
+		requiredBy = r.taintRequiredByOtherRule(ctx, rule, node)
+	}
+
 	switch {
+	case requiredBy != "":
+		log.Info("Keeping taint - still required by another rule", "node", node.Name, "rule", rule.Name,
+			"taint", rule.Spec.Taint.Key, "requiredBy", requiredBy)
+
 	case shouldRemoveTaint && currentlyHasTaint:
 		log.Info("Removing taint", "node", node.Name, "rule", rule.Name, "taint", rule.Spec.Taint.Key)
 
@@ -588,6 +597,56 @@ func (r *RuleReadinessController) updateNodeEvaluationStatus(
 	nodeEval.ConditionResults = conditionResults
 	nodeEval.TaintStatus = taintStatus
 	nodeEval.LastEvaluationTime = metav1.Now()
+}
+
+// conditionsSatisfied reports whether the node meets the rule's conditions
+// under its conditionPolicy, which is when the rule wants its taint removed.
+func (r *RuleReadinessController) conditionsSatisfied(rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) bool {
+	allSatisfied := true
+	anySatisfied := false
+	for _, condReq := range rule.Spec.Conditions {
+		status, _ := r.getConditionStatus(node, condReq.Type, condReq.GetDefaultStatus())
+		if status == condReq.RequiredStatus {
+			anySatisfied = true
+		} else {
+			allSatisfied = false
+		}
+	}
+
+	if rule.Spec.GetConditionPolicy() == readinessv1alpha1.ConditionPolicyAnyOf {
+		return anySatisfied
+	}
+	return allSatisfied
+}
+
+// taintRequiredByOtherRule returns the name of another enforcing rule that
+// still requires the given rule's taint on the node, or "" if there is none.
+//
+// The validating webhook rejects rules that share a taint over overlapping
+// node selectors, but it is optional and cannot serialize concurrent creates,
+// so such rules can coexist. The taint then stays until all of them are
+// satisfied. Without this, one rule would remove the taint and another would
+// add it back on every reconcile, and each write triggers the next reconcile.
+func (r *RuleReadinessController) taintRequiredByOtherRule(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) string {
+	r.ruleCacheMutex.RLock()
+	defer r.ruleCacheMutex.RUnlock()
+
+	for _, other := range r.ruleCache {
+		if other.Name == rule.Name || !other.DeletionTimestamp.IsZero() || other.Spec.DryRun {
+			continue
+		}
+		if other.Spec.Taint.Key != rule.Spec.Taint.Key || other.Spec.Taint.Effect != rule.Spec.Taint.Effect {
+			continue
+		}
+		// A completed bootstrap-only rule never adds its taint again.
+		if other.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly && nodeHasBootstrapAnnotation(node, other) {
+			continue
+		}
+		if r.ruleAppliesTo(ctx, other, node) && !r.conditionsSatisfied(other, node) {
+			return other.Name
+		}
+	}
+	return ""
 }
 
 // getApplicableRulesForNode returns all rules applicable to a node.
@@ -972,6 +1031,12 @@ func (r *RuleReadinessController) cleanupTaintsForRule(ctx context.Context, rule
 
 		// Check if node has the taint managed by this rule
 		if r.hasTaintBySpec(&node, rule.Spec.Taint) {
+			if requiredBy := r.taintRequiredByOtherRule(ctx, rule, &node); requiredBy != "" {
+				log.Info("Keeping taint during rule cleanup - still required by another rule",
+					"node", node.Name, "rule", rule.Name, "taint", rule.Spec.Taint.Key, "requiredBy", requiredBy)
+				continue
+			}
+
 			log.Info("Removing taint from node during rule cleanup",
 				"node", node.Name,
 				"rule", rule.Name,

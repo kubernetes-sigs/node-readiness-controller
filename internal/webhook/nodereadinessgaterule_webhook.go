@@ -32,13 +32,15 @@ import (
 
 // NodeReadinessRuleWebhook validates NodeReadinessRule resources.
 type NodeReadinessRuleWebhook struct {
-	client.Client
+	client.Reader
 }
 
-// NewNodeReadinessRuleWebhook creates a new webhook.
-func NewNodeReadinessRuleWebhook(c client.Client) *NodeReadinessRuleWebhook {
+// NewNodeReadinessRuleWebhook creates a new webhook. Pass a reader that is not
+// backed by an informer cache, such as the manager's API reader, so that
+// conflict validation sees rules admitted just before this one.
+func NewNodeReadinessRuleWebhook(r client.Reader) *NodeReadinessRuleWebhook {
 	return &NodeReadinessRuleWebhook{
-		Client: c,
+		Reader: r,
 	}
 }
 

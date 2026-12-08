@@ -248,7 +248,9 @@ func main() {
 
 	// Setup webhook (conditional based on flag)
 	if enableWebhook {
-		nodeReadinessWebhook := webhook.NewNodeReadinessRuleWebhook(mgr.GetClient())
+		// Read rules from the API server rather than the informer cache, which
+		// lags behind and would miss a conflicting rule created moments earlier.
+		nodeReadinessWebhook := webhook.NewNodeReadinessRuleWebhook(mgr.GetAPIReader())
 		if err := nodeReadinessWebhook.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "NodeReadinessRule")
 			os.Exit(1)

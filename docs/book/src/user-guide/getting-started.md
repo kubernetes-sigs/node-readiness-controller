@@ -126,6 +126,8 @@ spec:
     effect: "NoSchedule"
 ```
 
+The webhook is optional, and it can admit two conflicting rules that are created at the same time. When rules that share a taint apply to the same node, the controller keeps the taint until all of them are satisfied.
+
 #### Taint Key Naming
 Taint keys must have the `readiness.k8s.io/` prefix to clearly identify
 readiness-related taints and avoid conflicts with other controllers. 
