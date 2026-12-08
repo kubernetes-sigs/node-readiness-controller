@@ -132,6 +132,11 @@ spec:
                 description: |-
                   dryRun when set to true, The controller will evaluate Node conditions and log intended taint modifications
                   without persisting changes to the cluster. Proposed actions are reflected in the resource status.
+                  When omitted, the rule is enforced.
+
+                  dryRun can only be changed from true to false. An enforced rule cannot be switched back to dry-run,
+                  because dry-run removes no taints and the taints the rule already applied would be left on nodes
+                  with nothing to remove them.
                 type: boolean
               enforcementMode:
                 description: |-
@@ -275,6 +280,9 @@ spec:
             - message: conditionPolicy is immutable
               rule: '(!has(oldSelf.conditionPolicy) ? ''allOf'' : oldSelf.conditionPolicy)
                 == (!has(self.conditionPolicy) ? ''allOf'' : self.conditionPolicy)'
+            - message: dryRun cannot be changed from false to true
+              rule: '(has(self.dryRun) && self.dryRun) ? (has(oldSelf.dryRun) && oldSelf.dryRun)
+                : true'
             - message: defaultStatus is not supported when conditionPolicy is anyOf
               rule: '!has(self.conditionPolicy) || self.conditionPolicy != ''anyOf''
                 || self.conditions.all(c, !has(c.defaultStatus))'
