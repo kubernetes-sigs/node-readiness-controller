@@ -316,6 +316,19 @@ func (r *RuleReadinessController) cleanupDeletedNodes(ctx context.Context, rule 
 	})
 }
 
+// clearSweepNodeFailure removes any prior FailedNodes entry for nodeName and
+// marks it cleared in delta so updateRuleStatus drops stale failure records.
+func clearSweepNodeFailure(rule *readinessv1alpha1.NodeReadinessRule, delta *nodeStatusDelta, nodeName string) {
+	var updatedFailedNodes []readinessv1alpha1.NodeFailure
+	for _, f := range rule.Status.FailedNodes {
+		if f.NodeName != nodeName {
+			updatedFailedNodes = append(updatedFailedNodes, f)
+		}
+	}
+	rule.Status.FailedNodes = updatedFailedNodes
+	delta.failures[nodeName] = nil
+}
+
 func isBootstrapCompletedForNode(rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) bool {
 	return rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly &&
 		nodeHasBootstrapAnnotation(node, rule)
@@ -345,6 +358,10 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 			log.Info("Skipping bootstrap-only rule - already completed",
 				"rule", rule.Name, "node", node.Name)
 			appliedNodes = append(appliedNodes, node.Name)
+			clearSweepNodeFailure(rule, &delta, node.Name)
+			if r.EnableNRE {
+				r.updateNREForNode(ctx, &node)
+			}
 			continue
 		}
 
@@ -364,14 +381,7 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 			}
 		} else {
 			appliedNodes = append(appliedNodes, node.Name)
-			var updatedFailedNodes []readinessv1alpha1.NodeFailure
-			for _, f := range rule.Status.FailedNodes {
-				if f.NodeName != node.Name {
-					updatedFailedNodes = append(updatedFailedNodes, f)
-				}
-			}
-			rule.Status.FailedNodes = updatedFailedNodes
-			delta.failures[node.Name] = nil // clear any previously-recorded failure
+			clearSweepNodeFailure(rule, &delta, node.Name)
 
 			for _, eval := range rule.Status.NodeEvaluations {
 				if eval.NodeName == node.Name {

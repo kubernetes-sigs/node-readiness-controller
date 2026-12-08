@@ -948,30 +948,18 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 				}
 				return updated.Status.DryRunResults
 			}, time.Second*5).Should(SatisfyAll(
-				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
-					if r.AffectedNodes == nil {
-						return 0
-					}
-					return *r.AffectedNodes
-				}, BeNumerically("==", int32(1))),
-				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
-					if r.TaintsToAdd == nil {
-						return 0
-					}
-					return *r.TaintsToAdd
-				}, BeNumerically("==", int32(1))),
-				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
-					if r.TaintsToRemove == nil {
-						return 0
-					}
-					return *r.TaintsToRemove
-				}, BeNumerically("==", int32(0))),
-				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
-					if r.RiskyOperations == nil {
-						return 0
-					}
-					return *r.RiskyOperations
-				}, BeNumerically("==", int32(0))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) *int32 {
+					return r.AffectedNodes
+				}, HaveValue(Equal(int32(1)))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) *int32 {
+					return r.TaintsToAdd
+				}, HaveValue(Equal(int32(1)))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) *int32 {
+					return r.TaintsToRemove
+				}, HaveValue(Equal(int32(0)))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) *int32 {
+					return r.RiskyOperations
+				}, HaveValue(Equal(int32(0)))),
 			))
 		})
 
@@ -2822,6 +2810,78 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			freshPending := &corev1.Node{}
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: pendingNode.Name}, freshPending)).To(Succeed())
 			Expect(sweepController.hasTaintBySpec(freshPending, taint)).To(BeTrue())
+		})
+
+		It("should clear stale failedNodes and still update NRE for an already-completed bootstrap-only node", func() {
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "bootstrap-retry-nre-rule",
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    "readiness.k8s.io/bootstrap-retry-nre",
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					NodeSelector:    metav1.LabelSelector{MatchLabels: map[string]string{"bootstrap-retry": "true"}},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, rule) }()
+
+			completedNode := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "bootstrap-retry-node",
+					Labels: map[string]string{"bootstrap-retry": "true"},
+					Annotations: map[string]string{
+						bootstrapAnnotationKey(rule.GetUID()): "2026-01-01T00:00:00Z",
+					},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "Ready", Status: corev1.ConditionTrue},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, completedNode)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, completedNode) }()
+
+			rule.Status.FailedNodes = []nodereadinessiov1alpha1.NodeFailure{
+				{
+					NodeName:           completedNode.Name,
+					Reason:             "EvaluationError",
+					Message:            "prior transient failure before status write retry",
+					LastEvaluationTime: metav1.Now(),
+				},
+			}
+
+			nreController := &RuleReadinessController{
+				Client:        k8sClient,
+				Scheme:        scheme,
+				clientset:     fakeClientset,
+				ruleCache:     make(map[string]*nodereadinessiov1alpha1.NodeReadinessRule),
+				EventRecorder: events.NewFakeRecorder(10),
+				EnableNRE:     true,
+			}
+			nreController.updateRuleCache(ctx, rule)
+
+			nodeList := &corev1.NodeList{Items: []corev1.Node{*completedNode}}
+			delta, err := nreController.processAllNodesForRule(ctx, rule, nodeList)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(rule.Status.AppliedNodes).To(ContainElement(completedNode.Name))
+			Expect(rule.Status.FailedNodes).To(BeEmpty())
+			Expect(delta.failures).To(HaveKeyWithValue(completedNode.Name, BeNil()))
+
+			nre := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: completedNode.Name}, nre)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, nre) }()
+			Expect(nre.Status.Rules).To(HaveLen(1))
+			Expect(nre.Status.Rules[0].RuleName).To(Equal(rule.Name))
+			Expect(nre.Status.Rules[0].Reason).To(Equal("BootstrapCompleted"))
 		})
 	})
 
