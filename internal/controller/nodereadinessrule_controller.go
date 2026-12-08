@@ -304,7 +304,8 @@ func (r *RuleReadinessController) cleanupDeletedNodes(ctx context.Context, rule 
 		"after", len(newNodeEvaluations))
 
 	// Use an optimistic-locked patch to avoid race conditions from concurrent node updates.
-	return r.patchRuleStatusWithOptimisticLock(ctx, rule.Name, func(fresh *readinessv1alpha1.NodeReadinessRule) {
+	var patched *readinessv1alpha1.NodeReadinessRule
+	if err := r.patchRuleStatusWithOptimisticLock(ctx, rule.Name, func(fresh *readinessv1alpha1.NodeReadinessRule) {
 		freshNodeEvaluations, freshFailedNodes := filterStatusForExistingNodes(
 			existingNodes,
 			fresh.Status.NodeEvaluations,
@@ -313,7 +314,14 @@ func (r *RuleReadinessController) cleanupDeletedNodes(ctx context.Context, rule 
 
 		fresh.Status.NodeEvaluations = freshNodeEvaluations
 		fresh.Status.FailedNodes = freshFailedNodes
-	})
+		patched = fresh
+	}); err != nil {
+		return err
+	}
+	if patched != nil {
+		rule.Status = *patched.Status.DeepCopy()
+	}
+	return nil
 }
 
 // processAllNodesForRule processes all nodes when a rule changes. It mutates rule.Status in place
