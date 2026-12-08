@@ -57,15 +57,17 @@ const (
 	TaintStatusAbsent TaintStatus = "Absent"
 )
 
-// Note for Developers: conditionPolicy immutability validation is placed at the
-// NodeReadinessRuleSpec level instead of conditionPolicy because conditionPolicy is optional.
-// When transitioning between omitted and explicit "allOf", field-level transition rules are
-// bypassed since CEL only evaluates them when both self and oldSelf are present. Evaluating at
-// the struct level allows using has() to normalize absent values.
+// Note for Developers: the conditionPolicy and dryRun transition rules are placed at the
+// NodeReadinessRuleSpec level instead of on the fields because both fields are optional.
+// CEL only evaluates a field-level transition rule when both self and oldSelf are present, so
+// it is bypassed when the field moves between omitted and set (e.g. omitted conditionPolicy to
+// explicit "allOf", or omitted dryRun to true). Evaluating at the struct level allows using
+// has() to normalize absent values.
 
 // NodeReadinessRuleSpec defines the desired state of NodeReadinessRule.
 //
 // +kubebuilder:validation:XValidation:rule="(!has(oldSelf.conditionPolicy) ? 'allOf' : oldSelf.conditionPolicy) == (!has(self.conditionPolicy) ? 'allOf' : self.conditionPolicy)",message="conditionPolicy is immutable"
+// +kubebuilder:validation:XValidation:rule="(has(self.dryRun) && self.dryRun) ? (has(oldSelf.dryRun) && oldSelf.dryRun) : true",message="dryRun cannot be changed from false to true"
 // +kubebuilder:validation:XValidation:rule="!has(self.conditionPolicy) || self.conditionPolicy != 'anyOf' || self.conditions.all(c, !has(c.defaultStatus))",message="defaultStatus is not supported when conditionPolicy is anyOf"
 // +kubebuilder:validation:XValidation:rule="!has(self.enforcementMode) || self.enforcementMode != 'bootstrap-only' || !has(self.conditionPolicy) || self.conditionPolicy != 'anyOf'",message="anyOf conditionPolicy is not supported with bootstrap-only enforcementMode"
 // +kubebuilder:validation:XValidation:rule="!has(self.enforcementMode) || self.enforcementMode != 'bootstrap-only' || !has(self.conditions) || self.conditions.all(c, !has(c.defaultStatus))",message="defaultStatus should not be used with bootstrap-only enforcementMode"
@@ -138,7 +140,11 @@ type NodeReadinessRuleSpec struct {
 
 	// dryRun when set to true, The controller will evaluate Node conditions and log intended taint modifications
 	// without persisting changes to the cluster. Proposed actions are reflected in the resource status.
+	// When omitted, the rule is enforced.
 	//
+	// dryRun can only be changed from true to false. An enforced rule cannot be switched back to dry-run,
+	// because dry-run removes no taints and the taints the rule already applied would be left on nodes
+	// with nothing to remove them.
 	// +optional
 	DryRun bool `json:"dryRun,omitempty"` //nolint:kubeapilinter
 }
