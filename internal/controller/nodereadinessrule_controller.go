@@ -316,6 +316,11 @@ func (r *RuleReadinessController) cleanupDeletedNodes(ctx context.Context, rule 
 	})
 }
 
+func isBootstrapCompletedForNode(rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) bool {
+	return rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly &&
+		nodeHasBootstrapAnnotation(node, rule)
+}
+
 // processAllNodesForRule processes all nodes when a rule changes. It mutates rule.Status in place
 // and additionally returns a nodeStatusDelta describing exactly which nodes' status are changed.
 // so updateRuleStatus can merge those changes into the latest stored status
@@ -334,6 +339,12 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 	var errs []error
 	for _, node := range nodeList.Items {
 		if !r.ruleAppliesTo(ctx, rule, &node) {
+			continue
+		}
+		if isBootstrapCompletedForNode(rule, &node) {
+			log.Info("Skipping bootstrap-only rule - already completed",
+				"rule", rule.Name, "node", node.Name)
+			appliedNodes = append(appliedNodes, node.Name)
 			continue
 		}
 
@@ -877,11 +888,17 @@ func (r *RuleReadinessController) updateRuleStatus(ctx context.Context, rule *re
 //
 //nolint:unparam // Keep error return for future extensibility and API stability.
 func (r *RuleReadinessController) processDryRun(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, nodeList *corev1.NodeList) error {
+	log := ctrl.LoggerFrom(ctx)
 	var affectedNodes, taintsToAdd, taintsToRemove, riskyOps int32
 	var summaryParts []string
 
 	for _, node := range nodeList.Items {
 		if !r.ruleAppliesTo(ctx, rule, &node) {
+			continue
+		}
+		if isBootstrapCompletedForNode(rule, &node) {
+			log.V(4).Info("Skipping dry-run evaluation for bootstrap-completed node",
+				"rule", rule.Name, "node", node.Name)
 			continue
 		}
 

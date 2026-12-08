@@ -876,6 +876,105 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			))
 		})
 
+		It("should skip completed bootstrap-only nodes in processDryRun", func() {
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "dry-run-bootstrap-completed-rule",
+					Finalizers: []string{finalizerName},
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					DryRun: true,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{"env": "bootstrap-dryrun"},
+					},
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    "readiness.k8s.io/bootstrap-dryrun",
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, rule) }()
+
+			completedNode := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "dry-run-bootstrap-completed-node",
+					Labels: map[string]string{"env": "bootstrap-dryrun"},
+					Annotations: map[string]string{
+						bootstrapAnnotationKey(rule.GetUID()): "2026-01-01T00:00:00Z",
+					},
+				},
+				Spec: corev1.NodeSpec{
+					Taints: []corev1.Taint{
+						{Key: "readiness.k8s.io/bootstrap-dryrun", Effect: corev1.TaintEffectNoSchedule},
+					},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "Ready", Status: corev1.ConditionTrue},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, completedNode)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, completedNode) }()
+
+			pendingNode := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "dry-run-bootstrap-pending-node",
+					Labels: map[string]string{"env": "bootstrap-dryrun"},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "Ready", Status: corev1.ConditionFalse},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, pendingNode)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, pendingNode) }()
+
+			_, err := ruleReconciler.Reconcile(ctx, reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: "dry-run-bootstrap-completed-rule"},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func() nodereadinessiov1alpha1.DryRunResults {
+				updated := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: "dry-run-bootstrap-completed-rule"}, updated); err != nil {
+					return nodereadinessiov1alpha1.DryRunResults{}
+				}
+				return updated.Status.DryRunResults
+			}, time.Second*5).Should(SatisfyAll(
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
+					if r.AffectedNodes == nil {
+						return 0
+					}
+					return *r.AffectedNodes
+				}, BeNumerically("==", int32(1))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
+					if r.TaintsToAdd == nil {
+						return 0
+					}
+					return *r.TaintsToAdd
+				}, BeNumerically("==", int32(1))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
+					if r.TaintsToRemove == nil {
+						return 0
+					}
+					return *r.TaintsToRemove
+				}, BeNumerically("==", int32(0))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
+					if r.RiskyOperations == nil {
+						return 0
+					}
+					return *r.RiskyOperations
+				}, BeNumerically("==", int32(0))),
+			))
+		})
+
 		It(
 			"should satisfy a rule when an absent condition matches via defaultStatus (problem-gate scenario)",
 			func() {
@@ -2594,6 +2693,135 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 				failedNames = append(failedNames, f.NodeName)
 			}
 			Expect(failedNames).NotTo(ContainElement("stale-recovery-node"))
+		})
+
+		It("should skip already-completed bootstrap-only nodes without removing re-added taints or overwriting NodeEvaluations", func() {
+			ruleUID := types.UID("bootstrap-sweep-uid")
+			taint := corev1.Taint{
+				Key:    "readiness.k8s.io/bootstrap-sweep",
+				Effect: corev1.TaintEffectNoSchedule,
+			}
+
+			completedSatisfiedNode := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "bootstrap-completed-satisfied-node",
+					Labels: map[string]string{"bootstrap-sweep": "true"},
+					Annotations: map[string]string{
+						bootstrapAnnotationKey(ruleUID): "2026-01-01T00:00:00Z",
+					},
+				},
+				Spec: corev1.NodeSpec{
+					Taints: []corev1.Taint{taint},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "Ready", Status: corev1.ConditionTrue},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, completedSatisfiedNode)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, completedSatisfiedNode) }()
+
+			completedUnsatisfiedNode := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "bootstrap-completed-unsatisfied-node",
+					Labels: map[string]string{"bootstrap-sweep": "true"},
+					Annotations: map[string]string{
+						bootstrapAnnotationKey(ruleUID): "2026-01-01T00:00:00Z",
+					},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "Ready", Status: corev1.ConditionFalse},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, completedUnsatisfiedNode)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, completedUnsatisfiedNode) }()
+
+			pendingNode := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "bootstrap-pending-node",
+					Labels: map[string]string{"bootstrap-sweep": "true"},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "Ready", Status: corev1.ConditionFalse},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, pendingNode)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, pendingNode) }()
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "bootstrap-sweep-rule",
+					UID:  ruleUID,
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint:           taint,
+					NodeSelector:    metav1.LabelSelector{MatchLabels: map[string]string{"bootstrap-sweep": "true"}},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+				},
+				Status: nodereadinessiov1alpha1.NodeReadinessRuleStatus{
+					NodeEvaluations: []nodereadinessiov1alpha1.NodeEvaluation{
+						{
+							NodeName:    completedSatisfiedNode.Name,
+							TaintStatus: nodereadinessiov1alpha1.TaintStatusAbsent,
+							ConditionResults: []nodereadinessiov1alpha1.ConditionEvaluationResult{
+								{Type: "Ready", CurrentStatus: corev1.ConditionTrue, RequiredStatus: corev1.ConditionTrue},
+							},
+						},
+						{
+							NodeName:    completedUnsatisfiedNode.Name,
+							TaintStatus: nodereadinessiov1alpha1.TaintStatusAbsent,
+							ConditionResults: []nodereadinessiov1alpha1.ConditionEvaluationResult{
+								{Type: "Ready", CurrentStatus: corev1.ConditionTrue, RequiredStatus: corev1.ConditionTrue},
+							},
+						},
+					},
+				},
+			}
+
+			sweepController := &RuleReadinessController{
+				Client:        k8sClient,
+				Scheme:        scheme,
+				clientset:     fakeClientset,
+				ruleCache:     make(map[string]*nodereadinessiov1alpha1.NodeReadinessRule),
+				EventRecorder: events.NewFakeRecorder(10),
+			}
+
+			nodeList := &corev1.NodeList{Items: []corev1.Node{*completedSatisfiedNode, *completedUnsatisfiedNode, *pendingNode}}
+			delta, err := sweepController.processAllNodesForRule(ctx, rule, nodeList)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(rule.Status.AppliedNodes).To(ConsistOf(
+				completedSatisfiedNode.Name,
+				completedUnsatisfiedNode.Name,
+				pendingNode.Name,
+			))
+			Expect(delta.evaluations).NotTo(HaveKey(completedSatisfiedNode.Name))
+			Expect(delta.evaluations).NotTo(HaveKey(completedUnsatisfiedNode.Name))
+			Expect(delta.evaluations).To(HaveKey(pendingNode.Name))
+			Expect(delta.evaluations[pendingNode.Name].TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusPresent))
+
+			// Verify prior NodeEvaluation for completedUnsatisfiedNode was preserved (not overwritten to ConditionFalse)
+			eval := findNodeEvaluation(rule.Status.NodeEvaluations, completedUnsatisfiedNode.Name)
+			Expect(eval).NotTo(BeNil())
+			Expect(eval.ConditionResults[0].CurrentStatus).To(Equal(corev1.ConditionTrue))
+
+			// Verify re-added taint on completedSatisfiedNode was NOT removed
+			freshSatisfied := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: completedSatisfiedNode.Name}, freshSatisfied)).To(Succeed())
+			Expect(sweepController.hasTaintBySpec(freshSatisfied, taint)).To(BeTrue())
+
+			// Verify pendingNode was tainted as normal
+			freshPending := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: pendingNode.Name}, freshPending)).To(Succeed())
+			Expect(sweepController.hasTaintBySpec(freshPending, taint)).To(BeTrue())
 		})
 	})
 
