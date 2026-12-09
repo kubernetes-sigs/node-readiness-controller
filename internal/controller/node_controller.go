@@ -231,8 +231,9 @@ func (r *RuleReadinessController) processNodeAgainstAllRules(ctx context.Context
 				"rule", rule.Name,
 				"newResourceVersion", rule.ResourceVersion)
 
-			if r.EnableNodeStateMetrics {
-				if successfullyPatchedRule != nil {
+			if successfullyPatchedRule != nil {
+				r.updateRuleCacheIfPresent(ctx, successfullyPatchedRule)
+				if r.EnableNodeStateMetrics {
 					r.SyncNodeStateMetrics(ctx, successfullyPatchedRule)
 				}
 			}

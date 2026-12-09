@@ -304,7 +304,8 @@ func (r *RuleReadinessController) cleanupDeletedNodes(ctx context.Context, rule 
 		"after", len(newNodeEvaluations))
 
 	// Use an optimistic-locked patch to avoid race conditions from concurrent node updates.
-	return r.patchRuleStatusWithOptimisticLock(ctx, rule.Name, func(fresh *readinessv1alpha1.NodeReadinessRule) {
+	var patchedRule *readinessv1alpha1.NodeReadinessRule
+	if err := r.patchRuleStatusWithOptimisticLock(ctx, rule.Name, func(fresh *readinessv1alpha1.NodeReadinessRule) {
 		freshNodeEvaluations, freshFailedNodes := filterStatusForExistingNodes(
 			existingNodes,
 			fresh.Status.NodeEvaluations,
@@ -313,7 +314,13 @@ func (r *RuleReadinessController) cleanupDeletedNodes(ctx context.Context, rule 
 
 		fresh.Status.NodeEvaluations = freshNodeEvaluations
 		fresh.Status.FailedNodes = freshFailedNodes
-	})
+		patchedRule = fresh
+	}); err != nil {
+		return err
+	}
+
+	r.updateRuleCacheIfPresent(ctx, patchedRule)
+	return nil
 }
 
 // processAllNodesForRule processes all nodes when a rule changes. It mutates rule.Status in place
@@ -803,6 +810,29 @@ func (r *RuleReadinessController) updateRuleCache(ctx context.Context, rule *rea
 		"resourceVersion", ruleCopy.ResourceVersion)
 }
 
+// updateRuleCacheIfPresent refreshes an existing, non-deleting rule entry in
+// r.ruleCache after status updates without resurrecting deleted rules.
+func (r *RuleReadinessController) updateRuleCacheIfPresent(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule) {
+	if rule == nil || !rule.DeletionTimestamp.IsZero() {
+		return
+	}
+
+	log := ctrl.LoggerFrom(ctx)
+	r.ruleCacheMutex.Lock()
+	defer r.ruleCacheMutex.Unlock()
+
+	existing, exists := r.ruleCache[rule.Name]
+	if !exists || existing.Generation > rule.Generation {
+		return
+	}
+
+	ruleCopy := rule.DeepCopy()
+	r.ruleCache[rule.Name] = ruleCopy
+	log.V(4).Info("Refreshed rule cache status",
+		"rule", rule.Name,
+		"resourceVersion", ruleCopy.ResourceVersion)
+}
+
 // removeRuleFromCache removes a rule from cache.
 func (r *RuleReadinessController) removeRuleFromCache(ctx context.Context, ruleName string) {
 	log := ctrl.LoggerFrom(ctx)
@@ -858,17 +888,20 @@ func (r *RuleReadinessController) updateRuleStatus(ctx context.Context, rule *re
 		"nodeEvaluations", len(rule.Status.NodeEvaluations),
 		"appliedNodes", len(rule.Status.AppliedNodes))
 
+	var patchedRule *readinessv1alpha1.NodeReadinessRule
 	err := r.patchRuleStatusWithOptimisticLock(ctx, rule.Name, func(latestRule *readinessv1alpha1.NodeReadinessRule) {
 		applyNodeStatusDelta(latestRule, delta)
 		latestRule.Status.AppliedNodes = rule.Status.AppliedNodes
 		latestRule.Status.ObservedGeneration = rule.Status.ObservedGeneration
 		latestRule.Status.DryRunResults = rule.Status.DryRunResults
+		patchedRule = latestRule
 	})
 	if err != nil {
 		log.V(1).Info("Failed to patch rule status", "rule", rule.Name, "error", err.Error())
 		return err
 	}
 
+	r.updateRuleCacheIfPresent(ctx, patchedRule)
 	log.V(1).Info("Successfully patched rule status", "rule", rule.Name)
 	return nil
 }
