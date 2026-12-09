@@ -1418,5 +1418,134 @@ var _ = Describe("Node Controller", func() {
 			Expect(latestRule.Status.FailedNodes).To(BeEmpty(),
 				"FailedNodes must be cleared in the persisted rule status")
 		})
+
+		It("should refresh ruleCache after NodeReconciler status patch and emit TaintAdopted only once", func() {
+			taint := corev1.Taint{
+				Key:    "readiness.k8s.io/adopted-once",
+				Effect: corev1.TaintEffectNoSchedule,
+			}
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "adopted-once-node",
+					Labels: map[string]string{"adopt-test": "true"},
+				},
+				Spec: corev1.NodeSpec{
+					Taints: []corev1.Taint{taint},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: corev1.NodeReady, Status: corev1.ConditionFalse},
+					},
+				},
+			}
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "adopted-once-rule",
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: string(corev1.NodeReady), RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint:           taint,
+					NodeSelector:    metav1.LabelSelector{MatchLabels: map[string]string{"adopt-test": "true"}},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
+				},
+			}
+
+			fc := fakeclient.NewClientBuilder().
+				WithScheme(testScheme).
+				WithObjects(node, rule).
+				WithStatusSubresource(rule).
+				Build()
+
+			fakeRecorder := events.NewFakeRecorder(10)
+			controller := &RuleReadinessController{
+				Client:        fc,
+				Scheme:        testScheme,
+				clientset:     fake.NewSimpleClientset(),
+				ruleCache:     map[string]*nodereadinessiov1alpha1.NodeReadinessRule{rule.Name: rule.DeepCopy()},
+				EventRecorder: fakeRecorder,
+			}
+
+			Expect(controller.processNodeAgainstAllRules(ctx, node)).To(Succeed())
+			Expect(fakeRecorder.Events).To(HaveLen(1))
+			Expect(<-fakeRecorder.Events).To(ContainSubstring("TaintAdopted"))
+
+			// Second and third reconciles must see NodeEvaluations in ruleCache and not emit TaintAdopted again.
+			Expect(controller.processNodeAgainstAllRules(ctx, node)).To(Succeed())
+			Expect(controller.processNodeAgainstAllRules(ctx, node)).To(Succeed())
+			Expect(fakeRecorder.Events).To(BeEmpty())
+
+			// updateRuleCacheIfPresent must not resurrect a rule already removed from ruleCache.
+			controller.removeRuleFromCache(ctx, rule.Name)
+			controller.updateRuleCacheIfPresent(ctx, rule)
+			controller.ruleCacheMutex.RLock()
+			_, exists := controller.ruleCache[rule.Name]
+			controller.ruleCacheMutex.RUnlock()
+			Expect(exists).To(BeFalse())
+		})
+
+		It("should refresh ruleCache after RuleReconciler updateRuleStatus so NodeReconciler does not re-emit TaintAdopted", func() {
+			taint := corev1.Taint{
+				Key:    "readiness.k8s.io/rule-sync-adopt",
+				Effect: corev1.TaintEffectNoSchedule,
+			}
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "rule-sync-adopt-node",
+					Labels: map[string]string{"rule-sync-adopt": "true"},
+				},
+				Spec: corev1.NodeSpec{
+					Taints: []corev1.Taint{taint},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: corev1.NodeReady, Status: corev1.ConditionFalse},
+					},
+				},
+			}
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "rule-sync-adopt-rule",
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: string(corev1.NodeReady), RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint:           taint,
+					NodeSelector:    metav1.LabelSelector{MatchLabels: map[string]string{"rule-sync-adopt": "true"}},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
+				},
+			}
+
+			fc := fakeclient.NewClientBuilder().
+				WithScheme(testScheme).
+				WithObjects(node, rule).
+				WithStatusSubresource(rule).
+				Build()
+
+			fakeRecorder := events.NewFakeRecorder(10)
+			controller := &RuleReadinessController{
+				Client:        fc,
+				Scheme:        testScheme,
+				clientset:     fake.NewSimpleClientset(),
+				ruleCache:     map[string]*nodereadinessiov1alpha1.NodeReadinessRule{rule.Name: rule.DeepCopy()},
+				EventRecorder: fakeRecorder,
+			}
+
+			nodeList := &corev1.NodeList{Items: []corev1.Node{*node}}
+			delta, err := controller.processAllNodesForRule(ctx, rule, nodeList)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(controller.updateRuleStatus(ctx, rule, delta)).To(Succeed())
+
+			Expect(fakeRecorder.Events).To(HaveLen(1))
+			Expect(<-fakeRecorder.Events).To(ContainSubstring("TaintAdopted"))
+
+			// Subsequent NodeReconciler reconcile must see the cached NodeEvaluation and emit nothing.
+			Expect(controller.processNodeAgainstAllRules(ctx, node)).To(Succeed())
+			Expect(fakeRecorder.Events).To(BeEmpty())
+		})
 	})
 })
