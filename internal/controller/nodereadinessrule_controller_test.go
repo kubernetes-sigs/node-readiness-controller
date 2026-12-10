@@ -2701,6 +2701,51 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			// Taint should be removed because all conditions are satisfied
 			Expect(readinessController.hasTaintBySpec(anyOfNode, rule.Spec.Taint)).To(BeFalse())
 		})
+
+		It("anyOf: ignores newer unsatisfied condition transition when computing taint-removal latency", func() {
+			rule.Name = "anyof-latency-removes-taint"
+			now := time.Now()
+			satisfiedTime := metav1.NewTime(now.Add(-5 * time.Minute))
+			unsatisfiedNewerTime := metav1.NewTime(now.Add(-1 * time.Second))
+
+			anyOfNode.Status.Conditions = []corev1.NodeCondition{
+				{
+					Type:               "gpu.example.com/HardwareDriverReady",
+					Status:             corev1.ConditionTrue,
+					LastTransitionTime: satisfiedTime,
+				},
+				{
+					Type:               "gpu.example.com/SoftwareFallbackReady",
+					Status:             corev1.ConditionFalse,
+					LastTransitionTime: unsatisfiedNewerTime,
+				},
+			}
+
+			// Verify helper directly across anyOf remove, anyOf add, and allOf.
+			Expect(latestRuleConditionTransition(rule, anyOfNode, true).Time).To(BeTemporally("==", satisfiedTime.Time))
+			Expect(latestRuleConditionTransition(rule, anyOfNode, false).Time).To(BeTemporally("==", unsatisfiedNewerTime.Time))
+
+			allOfRule := rule.DeepCopy()
+			allOfRule.Spec.ConditionPolicy = nodereadinessiov1alpha1.ConditionPolicyAllOf
+			Expect(latestRuleConditionTransition(allOfRule, anyOfNode, true).Time).To(BeTemporally("==", unsatisfiedNewerTime.Time))
+
+			// Verify end-to-end EnforcementLatency uses the satisfied condition's timestamp (~300s, not ~1s).
+			metrics.EnforcementLatency.DeletePartialMatch(prometheus.Labels{"rule": rule.Name})
+			defer metrics.EnforcementLatency.DeletePartialMatch(prometheus.Labels{"rule": rule.Name})
+
+			readinessController.updateRuleCache(ctx, rule)
+			Expect(k8sClient.Create(ctx, anyOfNode)).To(Succeed())
+			defer func() { Expect(k8sClient.Delete(ctx, anyOfNode)).To(Succeed()) }()
+
+			Expect(readinessController.evaluateRuleForNode(ctx, rule, anyOfNode)).To(Succeed())
+			Expect(readinessController.hasTaintBySpec(anyOfNode, rule.Spec.Taint)).To(BeFalse())
+
+			var m dto.Metric
+			obs := metrics.EnforcementLatency.WithLabelValues(rule.Name, string(metrics.EnforcementOperationRemove))
+			Expect(obs.(prometheus.Metric).Write(&m)).To(Succeed())
+			Expect(m.GetHistogram().GetSampleCount()).To(Equal(uint64(1)))
+			Expect(m.GetHistogram().GetSampleSum()).To(BeNumerically(">=", 290))
+		})
 	})
 
 	Context("concurrent status writes between RuleReconciler and NodeReconciler", func() {
