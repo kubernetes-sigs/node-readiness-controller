@@ -446,18 +446,7 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 
 	isFirstEvaluation := r.getPreviousNodeEvaluation(rule, node.Name) == nil
 
-	// Calculate the latest transition time globally so all metrics can share it.
-	// We intentionally isolate the most recent transition time among all required conditions.
-	// Since the controller must wait for the combined state of all conditions to change
-	// before taking action, the condition that changed most recently is the "trigger" event.
-	var latestTransition metav1.Time
-	for _, req := range rule.Spec.Conditions {
-		for _, cond := range node.Status.Conditions {
-			if string(cond.Type) == req.Type && cond.LastTransitionTime.After(latestTransition.Time) {
-				latestTransition = cond.LastTransitionTime
-			}
-		}
-	}
+	latestTransition := latestRuleConditionTransition(rule, node, shouldRemoveTaint)
 
 	recordLatency := func(operation metrics.ReconciliationOperation, enforcementOperation metrics.EnforcementOperation) {
 		if !latestTransition.IsZero() {
@@ -559,6 +548,35 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	r.updateNodeEvaluationStatus(rule, node.Name, conditionResults, taintStatus)
 
 	return nil
+}
+
+// latestRuleConditionTransition returns the most recent transition timestamp among
+// the rule conditions that drove the evaluation outcome. Under anyOf taint removal,
+// only satisfied conditions are considered so a newer transition on an unsatisfied
+// condition does not skew latency metrics.
+func latestRuleConditionTransition(
+	rule *readinessv1alpha1.NodeReadinessRule,
+	node *corev1.Node,
+	shouldRemoveTaint bool,
+) metav1.Time {
+	filterSatisfiedOnly := shouldRemoveTaint &&
+		rule.Spec.GetConditionPolicy() == readinessv1alpha1.ConditionPolicyAnyOf
+
+	var latestTransition metav1.Time
+	for _, req := range rule.Spec.Conditions {
+		for _, cond := range node.Status.Conditions {
+			if string(cond.Type) != req.Type {
+				continue
+			}
+			if filterSatisfiedOnly && cond.Status != req.RequiredStatus {
+				continue
+			}
+			if cond.LastTransitionTime.After(latestTransition.Time) {
+				latestTransition = cond.LastTransitionTime
+			}
+		}
+	}
+	return latestTransition
 }
 
 // updateNodeEvaluationStatus updates the evaluation status for a specific node.
