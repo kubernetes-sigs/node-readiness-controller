@@ -199,6 +199,10 @@ verify: ## Run all verification scripts.
 build: manifests generate fmt vet ## Build manager binary.
 	go build -ldflags "$(LDFLAGS)" -o bin/manager cmd/main.go
 
+.PHONY: build-daemon
+build-daemon: fmt vet ## Build node-readiness-daemon binary.
+	go build -ldflags "$(LDFLAGS)" -o bin/node-readiness-daemon ./cmd/node-readiness-daemon/
+
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
 	go run ./cmd/main.go
@@ -267,6 +271,27 @@ docker-buildx-reporter: ## Build and push docker image for the reporter for cros
 	$(CONTAINER_TOOL) buildx use reporter-builder
 	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --build-arg VERSION=$(VERSION) --build-arg GIT_COMMIT=$(GIT_COMMIT) --tag ${IMG_PREFIX}:${IMG_TAG} -f Dockerfile.reporter .
 	- $(CONTAINER_TOOL) buildx rm reporter-builder
+
+.PHONY: docker-build-daemon
+docker-build-daemon: ## Build node-readiness-daemon container image with Docker.
+	DOCKER_BUILDKIT=1 docker build --build-arg VERSION=$(VERSION) --build-arg GIT_COMMIT=$(GIT_COMMIT) -f Dockerfile.daemon -t ${IMG_PREFIX}:${IMG_TAG} .
+
+.PHONY: podman-build-daemon
+podman-build-daemon: ## Build node-readiness-daemon container image with Podman.
+	podman build --build-arg VERSION=$(VERSION) --build-arg GIT_COMMIT=$(GIT_COMMIT) -f Dockerfile.daemon -t ${IMG_PREFIX}:${IMG_TAG} .
+
+.PHONY: docker-push-daemon
+docker-push-daemon: ## Push docker image with node-readiness-daemon.
+	$(CONTAINER_TOOL) push ${IMG_PREFIX}:${IMG_TAG}
+
+.PHONY: docker-buildx-daemon
+docker-buildx-daemon: ## Build and push docker image for node-readiness-daemon for cross-platform support
+	- $(CONTAINER_TOOL) buildx create --name daemon-builder
+	$(CONTAINER_TOOL) buildx use daemon-builder
+	status=0; \
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --build-arg VERSION=$(VERSION) --build-arg GIT_COMMIT=$(GIT_COMMIT) --tag ${IMG_PREFIX}:${IMG_TAG} -f Dockerfile.daemon . || status=$$?; \
+	$(CONTAINER_TOOL) buildx rm daemon-builder || true; \
+	exit $$status
 
 .PHONY: build-installer
 build-installer: build-manifests-temp ## Generate CRDs and deployment manifests for release.

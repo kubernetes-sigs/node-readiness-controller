@@ -41,6 +41,9 @@ if [[ "$COMPONENT" == "controller" ]]; then
 elif [[ "$COMPONENT" == "reporter" ]]; then
   echo "Building reporter..."
   IMG_TAG=${IMG_TAG} IMG_PREFIX=${IMG_PREFIX}/node-readiness-reporter make docker-buildx-reporter
+elif [[ "$COMPONENT" == "daemon" ]]; then
+  echo "Building daemon..."
+  IMG_TAG=${IMG_TAG} IMG_PREFIX=${IMG_PREFIX}/node-readiness-daemon make docker-buildx-daemon
 elif [[ "$COMPONENT" == "chart" ]]; then
   echo "Building Helm chart..."
   rm -rf ./bin/chart
