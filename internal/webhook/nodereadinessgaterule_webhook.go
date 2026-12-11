@@ -173,12 +173,18 @@ func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *rea
 	return warnings, nil
 }
 
-func (w *NodeReadinessRuleWebhook) ValidateUpdate(ctx context.Context, oldRule, newRule *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
-	// Update validations are handled at the API level, so we can skip them here to avoid redundant checks.
-	if allErrs := w.validateNodeReadinessRule(ctx, newRule, true); len(allErrs) > 0 {
-		return nil, fmt.Errorf("validation failed: %v", allErrs)
-	}
-
+func (w *NodeReadinessRuleWebhook) ValidateUpdate(_ context.Context, _, _ *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
+	// Updates need no webhook validation. The CRD marks every spec field except
+	// dryRun as immutable (conditions, enforcementMode, conditionPolicy,
+	// nodeSelector, taint key, effect and value), and the API server enforces that
+	// before this webhook runs. The checks below only depend on the immutable
+	// fields: the node selector and the taint key and effect. They were already
+	// applied on create, and an update cannot change their result.
+	//
+	// Running them on update would also let two rules that already conflict (for
+	// example created while the webhook was off) block each other's updates,
+	// including the controller removing the cleanup finalizer from a rule being
+	// deleted, which leaves the rule stuck in Terminating.
 	return nil, nil
 }
 
