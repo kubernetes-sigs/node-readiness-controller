@@ -161,6 +161,18 @@ type RuleEvaluation struct {
 	// +required
 	EnforcementMode EnforcementMode `json:"enforcementMode,omitempty"`
 
+	// dryRun reports whether the rule was in dry-run mode when this entry was
+	// evaluated, stamped at evaluation time so this entry is self-contained without
+	// requiring a lookup of the rule. Matches rule.spec.dryRun.
+	// When true, the controller does not add or remove the rule's taint on this Node.
+	// The taint fields still behave as per the description suggests, and message
+	// previews what enforcement would do with the taint, but the entry does not
+	// count toward status.state or the Available condition.
+	// When omitted, the rule is enforced.
+	//
+	// +optional
+	DryRun bool `json:"dryRun,omitempty"` //nolint:kubeapilinter
+
 	// reason contains a concise, machine-readable string detailing the primary outcome.
 	//
 	// +optional
@@ -189,7 +201,11 @@ type RuleEvaluation struct {
 	// +required
 	LastEvaluatedAt metav1.Time `json:"lastEvaluatedAt,omitempty,omitzero"`
 
-	// firstEvaluatedAt is the time the rule was first assessed against this node.
+	// firstEvaluatedAt is the time the rule was first assessed against this node
+	// in its current mode. It is tracked for both enforced and dry-run rules, and
+	// reset when the rule is recreated (new ruleUID) or switched between dry-run
+	// and enforced, so it marks the start of the current mode rather than carrying
+	// time from the previous one.
 	//
 	// +optional
 	FirstEvaluatedAt *metav1.Time `json:"firstEvaluatedAt,omitempty"`
