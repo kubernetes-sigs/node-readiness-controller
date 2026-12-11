@@ -30,7 +30,7 @@ This release moves rule validation into the CRD with CEL and adds a `conditionPo
 - Add Controller Internals Grafana dashboard ([#460](https://github.com/kubernetes-sigs/node-readiness-controller/pull/460))
 
 #### Features & Enhancements
-- Reporter: add `CHECK_TIMEOUT` environment variable for the health check HTTP timeout ([#500](https://github.com/kubernetes-sigs/node-readiness-controller/pull/500))
+- Reporter: add `CHECK_TIMEOUT` environment variable for the health check HTTP timeout ([50f4089](https://github.com/kubernetes-sigs/node-readiness-controller/commit/50f4089d5451ec7ac5cac9e95d8465c69d5178ad))
 - Helm: add PodDisruptionBudget ([#411](https://github.com/kubernetes-sigs/node-readiness-controller/pull/411))
 - Helm: set `unhealthyPodEvictionPolicy` on the PodDisruptionBudget ([#487](https://github.com/kubernetes-sigs/node-readiness-controller/pull/487))
 - Helm: add `topologySpreadConstraints` ([#437](https://github.com/kubernetes-sigs/node-readiness-controller/pull/437))
