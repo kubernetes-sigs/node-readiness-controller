@@ -1043,12 +1043,73 @@ const (
 	DefaultConfigMapName = "readiness-taints"
 )
 
-// ExtractReadinessTaints returns a sorted, unique list of NoSchedule taint keys
-// prefixed with 'readiness.k8s.io/' from active rules.
-func extractReadinessTaints(rules []readinessv1alpha1.NodeReadinessRule) []string {
+// hasPresentTaint reports whether the rule's status still records at least one
+// node with the rule's taint present.
+func hasPresentTaint(rule *readinessv1alpha1.NodeReadinessRule) bool {
+	for _, eval := range rule.Status.NodeEvaluations {
+		if eval.TaintStatus == readinessv1alpha1.TaintStatusPresent {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDryRunRuleWithPresentTaint reports whether any cached dry-run rule still
+// records a previously applied taint in its status.
+func (r *RuleReadinessController) hasDryRunRuleWithPresentTaint() bool {
+	r.ruleCacheMutex.RLock()
+	defer r.ruleCacheMutex.RUnlock()
+
+	for _, rule := range r.ruleCache {
+		if rule.DeletionTimestamp.IsZero() && rule.Spec.DryRun && hasPresentTaint(rule) {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleHasLivePresentTaint reports whether any node recorded with
+// TaintStatusPresent in rule.Status.NodeEvaluations still exists and carries
+// the rule's taint (even if the node's labels changed during dry-run).
+func ruleHasLivePresentTaint(rule *readinessv1alpha1.NodeReadinessRule, nodesByName map[string]*corev1.Node) bool {
+	for _, eval := range rule.Status.NodeEvaluations {
+		if eval.TaintStatus != readinessv1alpha1.TaintStatusPresent {
+			continue
+		}
+		node, exists := nodesByName[eval.NodeName]
+		if !exists {
+			continue
+		}
+		for _, taint := range node.Spec.Taints {
+			if taint.Key == rule.Spec.Taint.Key && taint.Effect == rule.Spec.Taint.Effect {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// extractReadinessTaints returns a sorted, unique list of NoSchedule taint keys
+// prefixed with 'readiness.k8s.io/' from active rules (or dry-run rules that
+// still have a previously applied taint present on a node).
+func extractReadinessTaints(rules []readinessv1alpha1.NodeReadinessRule, nodes []corev1.Node) []string {
+	var nodesByName map[string]*corev1.Node
+	if len(nodes) > 0 {
+		nodesByName = make(map[string]*corev1.Node, len(nodes))
+		for i := range nodes {
+			nodesByName[nodes[i].Name] = &nodes[i]
+		}
+	}
+
 	taintKeysSet := make(map[string]struct{})
-	for _, rule := range rules {
+	for i := range rules {
+		rule := &rules[i]
 		if !rule.DeletionTimestamp.IsZero() {
+			continue
+		}
+		// Skip dry-run rules unless a node recorded with TaintStatusPresent from
+		// earlier enforcement still carries the taint, so DaemonSets keep tolerating it.
+		if rule.Spec.DryRun && !ruleHasLivePresentTaint(rule, nodesByName) {
 			continue
 		}
 		key := rule.Spec.Taint.Key
@@ -1079,7 +1140,20 @@ func (r *RuleReadinessController) syncTaintsConfigMap(ctx context.Context) error
 		return fmt.Errorf("failed to list NodeReadinessRules: %w", err)
 	}
 
-	taintKeys := extractReadinessTaints(ruleList.Items)
+	var nodes []corev1.Node
+	for i := range ruleList.Items {
+		rule := &ruleList.Items[i]
+		if rule.DeletionTimestamp.IsZero() && rule.Spec.DryRun && hasPresentTaint(rule) {
+			var nodeList corev1.NodeList
+			if err := r.List(ctx, &nodeList); err != nil {
+				return fmt.Errorf("failed to list Nodes: %w", err)
+			}
+			nodes = nodeList.Items
+			break
+		}
+	}
+
+	taintKeys := extractReadinessTaints(ruleList.Items, nodes)
 	taintKeysStr := strings.Join(taintKeys, ",")
 
 	namespace := r.configMapNamespace

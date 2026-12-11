@@ -22,6 +22,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -99,6 +100,11 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// Fetch the node
 	node := &corev1.Node{}
 	if err := r.Get(ctx, req.NamespacedName, node); err != nil {
+		if apierrors.IsNotFound(err) && r.Controller.hasDryRunRuleWithPresentTaint() {
+			if syncErr := r.Controller.syncTaintsConfigMap(ctx); syncErr != nil {
+				return ctrl.Result{}, syncErr
+			}
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -110,6 +116,14 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// Update the NodeReadinessEvaluation for this node.
 	if r.Controller.EnableNRE {
 		r.Controller.updateNREForNode(ctx, node)
+	}
+
+	// Re-sync readiness-taints if a dry-run rule still tracks a retained taint,
+	// so manual untainting drops the key from the ConfigMap immediately.
+	if r.Controller.hasDryRunRuleWithPresentTaint() {
+		if err := r.Controller.syncTaintsConfigMap(ctx); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	return ctrl.Result{}, nil
