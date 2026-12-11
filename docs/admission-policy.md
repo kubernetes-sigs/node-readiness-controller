@@ -1,5 +1,8 @@
 # MutatingAdmissionPolicy for DaemonSet Toleration Injection
 
+> [!NOTE]
+> For the official online documentation, see the [Auto-Tolerating DaemonSets User Guide](https://node-readiness-controller.sigs.k8s.io/user-guide/auto-tolerate-daemonsets.html).
+
 This document describes how to deploy and use the MutatingAdmissionPolicy-based mechanism to automatically inject readiness tolerations into DaemonSets.
 
 ## Overview

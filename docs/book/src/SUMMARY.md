@@ -7,6 +7,7 @@
 - [Core Concepts](./user-guide/concepts.md)
 - [Installation](./user-guide/installation.md)
 - [Getting Started](./user-guide/getting-started.md)
+- [Auto-Tolerating DaemonSets](./user-guide/auto-tolerate-daemonsets.md)
 <!-- - [Quickstart](./user-guide/quickstart.md) -- [TODO] How to run the Calico example in KIND cluster -->
 
 # Examples

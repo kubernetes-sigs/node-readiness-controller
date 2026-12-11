@@ -56,6 +56,9 @@ spec:
             value: "true"
 ```
 
+> [!TIP]
+> Notice the `tolerations` field allowing the reporter to schedule on tainted nodes during node bootstrap. When the [Auto-Tolerating DaemonSets](../user-guide/auto-tolerate-daemonsets.md) admission policy is enabled, the API server injects these readiness tolerations automatically into DaemonSets, removing the need for manual configuration.
+
 ### 2. Grant Permissions (RBAC)
 
 The reporter uses [Constrained Impersonation](../operations/security.md#constrained-impersonation-kep-5284) (KEP-5284, requires Kubernetes v1.35+) so each DaemonSet pod can only read and update the status of the node it runs on.
