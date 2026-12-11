@@ -970,6 +970,9 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 						return r.CurrentStatus
 					}, Equal(corev1.ConditionUnknown)),
 					WithTransform(func(r nodereadinessiov1alpha1.ConditionEvaluationResult) corev1.ConditionStatus {
+						return r.EffectiveStatus
+					}, Equal(corev1.ConditionFalse)),
+					WithTransform(func(r nodereadinessiov1alpha1.ConditionEvaluationResult) corev1.ConditionStatus {
 						return r.RequiredStatus
 					}, Equal(corev1.ConditionFalse)),
 					WithTransform(func(r nodereadinessiov1alpha1.ConditionEvaluationResult) corev1.ConditionStatus {

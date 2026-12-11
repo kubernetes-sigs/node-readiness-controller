@@ -137,23 +137,13 @@ func (r *RuleReadinessController) buildRuleEvaluation(
 	anyConditionSatisfied := false
 	conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
 	for _, condReq := range rule.Spec.Conditions {
-		effectiveStatus, conditionFound := r.getConditionStatus(node, condReq.Type, condReq.GetDefaultStatus())
-		satisfied := effectiveStatus == condReq.RequiredStatus
+		result, satisfied := r.evaluateCondition(node, condReq)
 		if !satisfied {
 			allConditionsSatisfied = false
 		} else {
 			anyConditionSatisfied = true
 		}
-		observedStatus := effectiveStatus
-		if !conditionFound {
-			observedStatus = corev1.ConditionUnknown
-		}
-		conditionResults = append(conditionResults, readinessv1alpha1.ConditionEvaluationResult{
-			Type:           condReq.Type,
-			CurrentStatus:  observedStatus,
-			RequiredStatus: condReq.RequiredStatus,
-			DefaultStatus:  condReq.GetDefaultStatus(),
-		})
+		conditionResults = append(conditionResults, result)
 	}
 
 	satisfied := allConditionsSatisfied
@@ -250,6 +240,100 @@ func (r *RuleReadinessController) buildRuleEvaluation(
 	return eval
 }
 
+// maxRuleEvalMessageLength matches the MaxLength=10240 schema bound on
+// RuleEvaluation.Message in api/v1alpha1/nodereadinessevaluation_types.go.
+const maxRuleEvalMessageLength = 10240
+
+// evaluateCondition evaluates a single condition requirement against node and
+// returns its evaluation result alongside whether it was satisfied.
+func (r *RuleReadinessController) evaluateCondition(
+	node *corev1.Node,
+	condReq readinessv1alpha1.ConditionRequirement,
+) (readinessv1alpha1.ConditionEvaluationResult, bool) {
+	defaultStatus := condReq.GetDefaultStatus()
+	effectiveStatus, conditionFound := r.getConditionStatus(node, condReq.Type, defaultStatus)
+	satisfied := effectiveStatus == condReq.RequiredStatus
+
+	// observedStatus records the status on the node without applying defaultStatus
+	// when the condition is missing.
+	observedStatus := effectiveStatus
+	if !conditionFound {
+		observedStatus = corev1.ConditionUnknown
+	}
+
+	return readinessv1alpha1.ConditionEvaluationResult{
+		Type:            condReq.Type,
+		CurrentStatus:   observedStatus,
+		EffectiveStatus: effectiveStatus,
+		RequiredStatus:  condReq.RequiredStatus,
+		DefaultStatus:   defaultStatus,
+	}, satisfied
+}
+
+func formatConditionFailureMessage(
+	prefix string,
+	conditions []readinessv1alpha1.ConditionEvaluationResult,
+	maxLen int,
+) string {
+	var parts []string
+	for _, c := range conditions {
+		if c.EffectiveStatus == "" || c.EffectiveStatus == c.RequiredStatus {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s (effective=%s, required=%s)", c.Type, c.EffectiveStatus, c.RequiredStatus))
+	}
+
+	if len(parts) == 0 {
+		msg := strings.TrimRight(prefix, ": ") + "."
+		if len(msg) > maxLen {
+			return msg[:maxLen]
+		}
+		return msg
+	}
+
+	full := prefix + strings.Join(parts, "; ") + "."
+	if len(full) <= maxLen {
+		return full
+	}
+
+	// Binary/linear trim from the full list so the rendered message stays within maxLen.
+	var sb strings.Builder
+	sb.WriteString(prefix)
+	included := 0
+	for i, part := range parts {
+		remaining := len(parts) - (i + 1)
+		sep := ""
+		if included > 0 {
+			sep = "; "
+		}
+		tail := "."
+		if remaining > 0 {
+			tail = fmt.Sprintf("; and %d more.", remaining)
+		}
+		if sb.Len()+len(sep)+len(part)+len(tail) > maxLen {
+			break
+		}
+		sb.WriteString(sep)
+		sb.WriteString(part)
+		included++
+	}
+
+	if included > 0 {
+		if remaining := len(parts) - included; remaining > 0 {
+			fmt.Fprintf(&sb, "; and %d more.", remaining)
+		} else {
+			sb.WriteString(".")
+		}
+		return sb.String()
+	}
+
+	fallback := fmt.Sprintf("%s%d condition(s) unsatisfied.", prefix, len(parts))
+	if len(fallback) > maxLen {
+		return fallback[:maxLen]
+	}
+	return fallback
+}
+
 // buildRuleEvalReasonMessage derives the Reason and Message for a RuleEvaluation
 // based on the rule outcome and the per-condition results. Both fields are
 // human-readable diagnostic aids — Reason is machine-readable (no spaces),
@@ -268,28 +352,18 @@ func buildRuleEvalReasonMessage(
 		return "TaintPendingRemoval", fmt.Sprintf("All conditions satisfied; taint %q is still present and pending removal.", taintKey)
 
 	case ruleStatus == readinessv1alpha1.RuleStatusUnsatisfied && taintStatus == readinessv1alpha1.TaintStatusPresent:
-		var unsatisfied []string
-		for _, c := range conditions {
-			if c.CurrentStatus != c.RequiredStatus {
-				unsatisfied = append(unsatisfied, fmt.Sprintf("%s (current=%s, required=%s)", c.Type, c.CurrentStatus, c.RequiredStatus))
-			}
-		}
-		return "ConditionsNotSatisfied", fmt.Sprintf(
-			"Taint %q is active. Unsatisfied condition(s): %s.",
-			taintKey, strings.Join(unsatisfied, "; "),
+		return "ConditionsNotSatisfied", formatConditionFailureMessage(
+			fmt.Sprintf("Taint %q is active. Unsatisfied condition(s): ", taintKey),
+			conditions,
+			maxRuleEvalMessageLength,
 		)
 
 	default:
 		// Unmatched + Absent: conditions not met but taint is also gone (e.g. manually removed).
-		var unsatisfied []string
-		for _, c := range conditions {
-			if c.CurrentStatus != c.RequiredStatus {
-				unsatisfied = append(unsatisfied, fmt.Sprintf("%s (current=%s, required=%s)", c.Type, c.CurrentStatus, c.RequiredStatus))
-			}
-		}
-		return "ConditionsNotSatisfied", fmt.Sprintf(
-			"Taint %q is absent but conditions are not satisfied: %s.",
-			taintKey, strings.Join(unsatisfied, "; "),
+		return "ConditionsNotSatisfied", formatConditionFailureMessage(
+			fmt.Sprintf("Taint %q is absent but conditions are not satisfied: ", taintKey),
+			conditions,
+			maxRuleEvalMessageLength,
 		)
 	}
 }
