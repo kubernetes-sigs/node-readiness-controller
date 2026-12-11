@@ -20,10 +20,15 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	fakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	readinessv1alpha1 "sigs.k8s.io/node-readiness-controller/api/v1alpha1"
 	"sigs.k8s.io/node-readiness-controller/internal/metrics"
@@ -821,4 +826,65 @@ func TestSharedNodeSnapshot_BothListersAgree(t *testing.T) {
 	g.Expect(blocked).To(Equal(map[string]metrics.RuleBlockedConditions{
 		"gpu-ready": {"GPUDriverReady": 1},
 	}))
+}
+
+func TestRuleReconciler_SyncNodeStateMetricsExcludesDeletedNodes(t *testing.T) {
+	g := NewWithT(t)
+	ctx := t.Context()
+
+	rule := &readinessv1alpha1.NodeReadinessRule{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "cleanup-metrics-rule",
+			Generation: 1,
+			Finalizers: []string{finalizerName},
+		},
+		Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+			EnforcementMode: readinessv1alpha1.EnforcementModeContinuous,
+			NodeSelector: metav1.LabelSelector{
+				MatchLabels: map[string]string{"gpu": "true"},
+			},
+			Taint: gpuTaint(),
+			Conditions: []readinessv1alpha1.ConditionRequirement{
+				{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+			},
+		},
+		Status: readinessv1alpha1.NodeReadinessRuleStatus{
+			NodeEvaluations: []readinessv1alpha1.NodeEvaluation{
+				{NodeName: "existing-node", TaintStatus: readinessv1alpha1.TaintStatusAbsent},
+				{NodeName: "deleted-node", TaintStatus: readinessv1alpha1.TaintStatusPresent},
+			},
+		},
+	}
+
+	existingNode := withNodeConditions(gpuNode("existing-node", false), nodeCondition("Ready", corev1.ConditionTrue))
+
+	fc := fakeclient.NewClientBuilder().
+		WithScheme(newTestScheme(t)).
+		WithStatusSubresource(&readinessv1alpha1.NodeReadinessRule{}).
+		WithObjects(rule, existingNode).
+		Build()
+
+	rc := &RuleReadinessController{
+		Client:                 fc,
+		Scheme:                 newTestScheme(t),
+		EnableNodeStateMetrics: true,
+		EventRecorder:          events.NewFakeRecorder(16),
+		ruleCache:              make(map[string]*readinessv1alpha1.NodeReadinessRule),
+	}
+	reconciler := &RuleReconciler{
+		Client:     fc,
+		Scheme:     newTestScheme(t),
+		Controller: rc,
+	}
+
+	t.Cleanup(func() {
+		metrics.NodesByState.DeletePartialMatch(prometheus.Labels{"rule": rule.Name})
+		metrics.RuleLastReconciliationTime.DeleteLabelValues(rule.Name)
+	})
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: rule.Name}})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	g.Expect(testutil.ToFloat64(metrics.NodesByState.WithLabelValues(rule.Name, string(metrics.NodeStateReady)))).To(Equal(1.0))
+	g.Expect(testutil.ToFloat64(metrics.NodesByState.WithLabelValues(rule.Name, string(metrics.NodeStateNotReady)))).To(Equal(0.0))
 }
