@@ -115,13 +115,54 @@ func (r *NodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	return ctrl.Result{}, nil
 }
 
-// processNodeAgainstAllRules processes a single node against all applicable rules.
+// processNodeAgainstAllRules processes a single node against all applicable rules,
+// and cleans up taints and status entries for rules whose scope the node has exited.
 func (r *RuleReadinessController) processNodeAgainstAllRules(ctx context.Context, node *corev1.Node) error {
 	log := ctrl.LoggerFrom(ctx)
 
+	var errs []error
+
+	// Clean up taints and status entries for rules that previously tracked this
+	// node but no longer match its labels. Run this before evaluating currently
+	// applicable rules so handoff of a shared taint between disjoint rules never
+	// removes a taint owned by the newly matching rule.
+	outOfScopeRules := r.getOutOfScopeTrackedRulesForNode(ctx, node)
+	for _, rule := range outOfScopeRules {
+		log.Info("Node exited rule scope, cleaning up", "node", node.Name, "rule", rule.Name)
+
+		if !rule.Spec.DryRun && r.hasTaintBySpec(node, rule.Spec.Taint) && !r.anotherRuleManagesTaintOnNode(ctx, node, rule.Spec.Taint, rule.Name) {
+			if err := r.removeTaintBySpec(ctx, node, rule.Spec.Taint, rule.Name); err != nil {
+				log.Error(err, "Failed to remove taint from node exiting rule scope",
+					"node", node.Name, "rule", rule.Name)
+				metrics.Failures.WithLabelValues(rule.Name, string(metrics.FailureReasonRemoveTaintError)).Inc()
+				errs = append(errs, fmt.Errorf("failed to remove taint for rule %s: %w", rule.Name, err))
+				// Keep the node tracked in rule.Status so the next reconcile retries cleanup.
+				continue
+			}
+			metrics.TaintOperations.WithLabelValues(rule.Name, string(metrics.TaintOperationRemove)).Inc()
+		}
+
+		var successfullyPatchedRule *readinessv1alpha1.NodeReadinessRule
+		delta := nodeStatusDelta{
+			removedNodes: map[string]struct{}{node.Name: {}},
+		}
+		if err := r.patchRuleStatusWithOptimisticLock(ctx, rule.Name, func(latestRule *readinessv1alpha1.NodeReadinessRule) {
+			applyNodeStatusDelta(latestRule, delta)
+			successfullyPatchedRule = latestRule
+		}); err != nil {
+			log.Error(err, "Failed to clean up out-of-scope node from rule status",
+				"node", node.Name, "rule", rule.Name)
+			errs = append(errs, err)
+			continue
+		}
+
+		if r.EnableNodeStateMetrics && successfullyPatchedRule != nil {
+			r.SyncNodeStateMetrics(ctx, successfullyPatchedRule)
+		}
+	}
+
 	// Get all known (cached) applicable rules for this node
 	applicableRules := r.getApplicableRulesForNode(ctx, node)
-	var errs []error
 	log.Info("Processing node against rules", "node", node.Name, "ruleCount", len(applicableRules))
 
 	for _, rule := range applicableRules {
