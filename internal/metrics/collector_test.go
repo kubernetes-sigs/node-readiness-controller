@@ -263,7 +263,7 @@ func TestReadinessCollector_BlockedNodes_MixedAndZero(t *testing.T) {
 	}})
 
 	expected := `
-		# HELP node_readiness_blocked_nodes Number of nodes blocked by each required condition.
+		# HELP node_readiness_blocked_nodes Number of held nodes blocked by each unsatisfied required condition. Nodes that already satisfy an anyOf rule are not counted.
 		# TYPE node_readiness_blocked_nodes gauge
 		node_readiness_blocked_nodes{condition="GPUDriverReady",rule="gpu-ready"} 2
 		node_readiness_blocked_nodes{condition="CNIReady",rule="gpu-ready"} 0
