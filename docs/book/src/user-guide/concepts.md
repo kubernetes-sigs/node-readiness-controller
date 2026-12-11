@@ -149,6 +149,8 @@ When `spec.dryRun: true` is set on a rule:
 
 This allows you to preview exactly which nodes would be affected and identifying any potential misconfigurations (like a typo in a label selector) before they impact your cluster.
 
+The expectation is that users would start a rule with `dryRun: true`, and then turn `dryRun: false` if it meets the expectation. However, once a rule is enforced, it cannot be switched back to dry-run, because dry-run removes no taints and the taints the rule already applied would be left on nodes with nothing to remove them. To preview an enforced rule again, delete it (which removes its taints) and recreate it with `dryRun: true`.
+
 ## Selecting Rules
 
 `NodeReadinessRule` resources support Kubernetes field selectors for `spec.enforcementMode`, `spec.taint.key`, and `spec.dryRun`. Use them with `kubectl get nrr` to list only the rules relevant to an operational task.

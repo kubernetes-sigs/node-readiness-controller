@@ -2055,6 +2055,82 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("conditionPolicy is immutable"))
 		})
+
+		It("should reject attempts to change dryRun from omitted to true", func() {
+			// dryRun: omitted -> true
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "immutability-test-rule"}, updatedRule)).To(Succeed())
+			updatedRule.Spec.DryRun = true
+			err := k8sClient.Update(ctx, updatedRule)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dryRun cannot be changed from false to true"))
+		})
+
+		It("should reject attempts to change dryRun from explicit false to true", func() {
+			// dryRun: false -> true
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "immutability-test-rule"}, updatedRule)).To(Succeed())
+			// Merge patch stores an explicit false, as kubectl apply does; the typed client would omit it.
+			Expect(k8sClient.Patch(ctx, updatedRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"spec":{"dryRun":false}}`),
+			))).To(Succeed())
+
+			updatedRule.Spec.DryRun = true
+			err := k8sClient.Update(ctx, updatedRule)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dryRun cannot be changed from false to true"))
+		})
+
+		It("should allow changing dryRun from true to explicit false", func() {
+			// dryRun: true -> false
+			dryRunRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "dryrun-true-to-false-rule"},
+				Spec:       *rule.Spec.DeepCopy(),
+			}
+			dryRunRule.Spec.DryRun = true
+			Expect(k8sClient.Create(ctx, dryRunRule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, dryRunRule) }()
+
+			Expect(k8sClient.Patch(ctx, dryRunRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"spec":{"dryRun":false}}`),
+			))).To(Succeed())
+		})
+
+		It("should allow changing dryRun from true to omitted", func() {
+			// dryRun: true -> omitted
+			dryRunRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "dryrun-true-to-omitted-rule"},
+				Spec:       *rule.Spec.DeepCopy(),
+			}
+			dryRunRule.Spec.DryRun = true
+			Expect(k8sClient.Create(ctx, dryRunRule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, dryRunRule) }()
+
+			// null removes the key, as kubectl apply does when the field is deleted from the manifest.
+			Expect(k8sClient.Patch(ctx, dryRunRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"spec":{"dryRun":null}}`),
+			))).To(Succeed())
+		})
+
+		It("should allow updating a rule that stays in dry-run", func() {
+			// dryRun: true -> true
+			dryRunRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "dryrun-true-to-true-rule"},
+				Spec:       *rule.Spec.DeepCopy(),
+			}
+			dryRunRule.Spec.DryRun = true
+			Expect(k8sClient.Create(ctx, dryRunRule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, dryRunRule) }()
+
+			// The spec rule runs on every update, including metadata-only ones.
+			Expect(k8sClient.Patch(ctx, dryRunRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"test":"value"}}}`),
+			))).To(Succeed())
+		})
 	})
 
 	Context("CEL Validation for anyOf and defaultStatus", func() {
