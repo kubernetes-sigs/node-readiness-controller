@@ -566,6 +566,49 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 			})
 		})
 
+		// Two rules that already conflict, stored before this change existed, for
+		// example while the webhook was not installed. This is the state the no-op has
+		// to stop rejecting: the old update path ran the conflict check on every
+		// update, so neither rule could drop its cleanup finalizer and both stayed in
+		// Terminating.
+		Context("with two rules stored before this change", func() {
+			newLegacyRule := func(name string) *readinessv1alpha1.NodeReadinessRule {
+				return &readinessv1alpha1.NodeReadinessRule{
+					ObjectMeta: metav1.ObjectMeta{Name: name},
+					Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+						Conditions: []readinessv1alpha1.ConditionRequirement{
+							{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+						},
+						NodeSelector: metav1.LabelSelector{
+							MatchLabels: map[string]string{"node-role.kubernetes.io/worker": ""},
+						},
+						Taint: corev1.Taint{
+							Key:    "readiness.k8s.io/legacy-conflict-key",
+							Effect: corev1.TaintEffectNoSchedule,
+						},
+						EnforcementMode: readinessv1alpha1.EnforcementModeBootstrapOnly,
+					},
+				}
+			}
+
+			It("should allow removing the finalizer from a terminating rule", func() {
+				ruleA := newLegacyRule("legacy-rule-a")
+				ruleB := newLegacyRule("legacy-rule-b")
+				c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ruleA, ruleB).Build()
+				webhook = NewNodeReadinessRuleWebhook(c)
+
+				oldRule := ruleA.DeepCopy()
+				oldRule.Finalizers = []string{"readiness.node.x-k8s.io/cleanup-taints"}
+				now := metav1.Now()
+				oldRule.DeletionTimestamp = &now
+				newRule := oldRule.DeepCopy()
+				newRule.Finalizers = nil
+
+				_, err := webhook.ValidateUpdate(ctx, oldRule, newRule)
+				Expect(err).NotTo(HaveOccurred())
+			})
+		})
+
 		It("should allow delete operations", func() {
 			rule := &readinessv1alpha1.NodeReadinessRule{
 				ObjectMeta: metav1.ObjectMeta{Name: "delete-test"},
