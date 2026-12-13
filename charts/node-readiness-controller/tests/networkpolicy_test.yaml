@@ -120,3 +120,33 @@ tests:
           value: 8443
       - isNull:
           path: spec.egress[0].ports[1]
+  
+  - it: derives health probe ingress port from healthProbeBindAddress
+    set:
+      networkPolicy:
+        enabled: true
+      healthProbeBindAddress: ":9090"
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports[0].port
+          value: 9090
+
+  - it: derives health probe ingress port from IPv6 healthProbeBindAddress
+    set:
+      networkPolicy:
+        enabled: true
+      healthProbeBindAddress: "[::]:9092"
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports[0].port
+          value: 9092
+
+  - it: omits health probe ingress rule when health probe endpoint is disabled
+    set:
+      networkPolicy:
+        enabled: true
+      healthProbeBindAddress: "0"
+    asserts:
+      - equal:
+          path: spec.ingress
+          value: []
