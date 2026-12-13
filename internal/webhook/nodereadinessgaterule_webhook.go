@@ -180,8 +180,9 @@ func (w *NodeReadinessRuleWebhook) ValidateUpdate(_ context.Context, _, _ *readi
 	// selector and the taint key and effect, and the CRD marks exactly those fields
 	// immutable, so the API server rejects any update that would change them before
 	// this webhook runs. taint.timeAdded is mutable, but no check reads it, and
-	// dryRun is the only other mutable spec field. A check that cannot see a changed
-	// input cannot reach a new result, so every verdict create reached still holds.
+	// dryRun is the only other mutable spec field. An update therefore cannot change
+	// the inputs those checks read, and re-running them would only repeat the verdict
+	// create reached against the rules that were stored at that moment.
 	return nil, nil
 }
 

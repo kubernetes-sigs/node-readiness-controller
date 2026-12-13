@@ -546,7 +546,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				Expect(err).NotTo(HaveOccurred())
 			})
 
-			It("should allow flipping dryRun, the only mutable spec field", func() {
+			It("should allow flipping dryRun, a mutable spec field no check reads", func() {
 				oldRule := storedRule.DeepCopy()
 				newRule := oldRule.DeepCopy()
 				newRule.Spec.DryRun = true
