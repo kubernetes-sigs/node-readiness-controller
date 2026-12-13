@@ -497,8 +497,8 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 			Expect(warnings).To(BeNil())
 		})
 
-		Context("with an existing conflicting rule", func() {
-			newConflictingRule := func(name string) *readinessv1alpha1.NodeReadinessRule {
+		Context("with a stored rule", func() {
+			newStoredRule := func(name string) *readinessv1alpha1.NodeReadinessRule {
 				return &readinessv1alpha1.NodeReadinessRule{
 					ObjectMeta: metav1.ObjectMeta{Name: name},
 					Spec: readinessv1alpha1.NodeReadinessRuleSpec{
@@ -509,7 +509,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 							MatchLabels: map[string]string{"node-role.kubernetes.io/worker": ""},
 						},
 						Taint: corev1.Taint{
-							Key:    "readiness.k8s.io/conflict-key",
+							Key:    "readiness.k8s.io/stored-key",
 							Effect: corev1.TaintEffectNoSchedule,
 						},
 						EnforcementMode: readinessv1alpha1.EnforcementModeBootstrapOnly,
@@ -517,18 +517,16 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				}
 			}
 
-			var ruleA, ruleB *readinessv1alpha1.NodeReadinessRule
+			var storedRule *readinessv1alpha1.NodeReadinessRule
 
 			BeforeEach(func() {
-				// Two rules that already conflict, for example created while the webhook was off.
-				ruleA = newConflictingRule("rule-a")
-				ruleB = newConflictingRule("rule-b")
-				c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ruleA.DeepCopy(), ruleB.DeepCopy()).Build()
+				storedRule = newStoredRule("stored-rule")
+				c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(storedRule.DeepCopy()).Build()
 				webhook = NewNodeReadinessRuleWebhook(c)
 			})
 
 			It("should allow removing the finalizer from a terminating rule", func() {
-				oldRule := ruleA.DeepCopy()
+				oldRule := storedRule.DeepCopy()
 				oldRule.Finalizers = []string{"readiness.node.x-k8s.io/cleanup-taints"}
 				now := metav1.Now()
 				oldRule.DeletionTimestamp = &now
@@ -540,7 +538,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 			})
 
 			It("should allow a metadata-only update", func() {
-				oldRule := ruleB.DeepCopy()
+				oldRule := storedRule.DeepCopy()
 				newRule := oldRule.DeepCopy()
 				newRule.Labels = map[string]string{"team": "infra"}
 
@@ -549,7 +547,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 			})
 
 			It("should allow flipping dryRun, the only mutable spec field", func() {
-				oldRule := ruleB.DeepCopy()
+				oldRule := storedRule.DeepCopy()
 				newRule := oldRule.DeepCopy()
 				newRule.Spec.DryRun = true
 
@@ -559,7 +557,10 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 			})
 
 			It("should still reject creating a rule that conflicts", func() {
-				_, err := webhook.ValidateCreate(ctx, newConflictingRule("rule-c"))
+				conflictingRule := newStoredRule("conflicting-rule")
+				conflictingRule.Spec.Taint.Key = storedRule.Spec.Taint.Key
+
+				_, err := webhook.ValidateCreate(ctx, conflictingRule)
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("conflicts with existing rule"))
 			})

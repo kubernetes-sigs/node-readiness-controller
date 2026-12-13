@@ -182,11 +182,6 @@ func (w *NodeReadinessRuleWebhook) ValidateUpdate(_ context.Context, _, _ *readi
 	// before this webhook runs. The checks below only depend on the immutable
 	// fields: the node selector and the taint key and effect. They were already
 	// applied on create, and an update cannot change their result.
-	//
-	// Running them on update would also let two rules that already conflict (for
-	// example created while the webhook was off) block each other's updates,
-	// including the controller removing the cleanup finalizer from a rule being
-	// deleted, which leaves the rule stuck in Terminating.
 	return nil, nil
 }
 
