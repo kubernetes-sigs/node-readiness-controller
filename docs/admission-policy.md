@@ -19,7 +19,7 @@ The MutatingAdmissionPolicy approach uses Kubernetes native admission control wi
 ## How It Works
 
 1. The Node Readiness Controller continuously monitors active `NodeReadinessRule` resources.
-2. Active `NoSchedule` taint keys starting with `readiness.k8s.io/` are extracted, deduplicated, and synchronized to the `readiness-taints` ConfigMap in the controller namespace.
+2. Active `NoSchedule` taint keys starting with `readiness.k8s.io/` are extracted, deduplicated, and synchronized to the `readiness-taints` ConfigMap in the controller namespace. The ConfigMap name is fixed because the controller always writes to that name, and the chart binding references it.
 3. When a DaemonSet is created or updated, the API server evaluates the `MutatingAdmissionPolicy`.
 4. The policy reads the ConfigMap parameter resource and appends any missing readiness tolerations to `.spec.template.spec.tolerations`.
 
