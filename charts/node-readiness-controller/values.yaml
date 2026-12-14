@@ -41,8 +41,9 @@ podDisruptionBudget:
   unhealthyPodEvictionPolicy: AlwaysAllow
 
 # Optional NetworkPolicy isolating the controller pods. Disabled by default:
-# enabling it restricts pod traffic to the generated rules below plus any
-# extra ingress/egress entries, so review them against your cluster first.
+# enabling it restricts pod traffic to generated rules (kubelet probes on
+# healthProbeBindAddress, plus webhook/metrics if enabled) and any extra
+# ingress/egress entries below, so review them against your cluster first.
 networkPolicy:
   enabled: false
   # -- Ports used by the Kubernetes API server (443 for in-cluster/managed, 6443 for k3s/kubeadm).
@@ -117,7 +118,10 @@ leaderElection:
   # Defaults to the release namespace when empty.
   namespace: ""
 
-# The bind address for the health probe endpoints (/healthz, /readyz)
+# -- Bind address for the health probe endpoints (/healthz, /readyz).
+# Must end with ":<port>" (e.g. ":8081", "0.0.0.0:8081", "[::]:8081");
+# container, probe, and NetworkPolicy ports are derived from this value.
+# Set to "0" or "" to disable probes and omit those ports/rules.
 healthProbeBindAddress: ":8081"
 
 # Liveness probe configuration
