@@ -43,7 +43,7 @@ func NewNodeReadinessRuleWebhook(c client.Client) *NodeReadinessRuleWebhook {
 }
 
 // validateNodeReadinessRule performs validation logic.
-
+//
 //nolint:unparam // isUpdate is unused until update validation returns; see #557.
 func (w *NodeReadinessRuleWebhook) validateNodeReadinessRule(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, isUpdate bool) field.ErrorList {
 	allErrs := make(field.ErrorList, 0, 4)
