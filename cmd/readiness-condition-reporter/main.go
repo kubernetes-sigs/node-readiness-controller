@@ -87,6 +87,15 @@ func parseDurationWithDefault(input string, defaultVal time.Duration, name strin
 	return parsed
 }
 
+func applyImpersonationConfig(config *rest.Config, nodeName string, enabled bool) {
+	if !enabled {
+		return
+	}
+	config.Impersonate = rest.ImpersonationConfig{
+		UserName: "system:node:" + nodeName,
+	}
+}
+
 func main() {
 	klog.InitFlags(nil)
 	flag.Parse()
@@ -128,10 +137,9 @@ func main() {
 	config := ctrl.GetConfigOrDie()
 
 	// Set the constrained impersonation config
-	if os.Getenv(envImpersonateNode) == "true" {
-		config.Impersonate = rest.ImpersonationConfig{
-			UserName: "system:node:" + nodeName,
-		}
+	impersonateNode := os.Getenv(envImpersonateNode) == "true"
+	applyImpersonationConfig(config, nodeName, impersonateNode)
+	if impersonateNode {
 		klog.InfoS("Node impersonation enabled", "impersonating", config.Impersonate.UserName)
 	}
 
