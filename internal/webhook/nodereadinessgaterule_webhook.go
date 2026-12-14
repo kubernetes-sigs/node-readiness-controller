@@ -176,13 +176,8 @@ func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *rea
 }
 
 func (w *NodeReadinessRuleWebhook) ValidateUpdate(_ context.Context, _, _ *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
-	// Updates need no webhook validation. The checks create runs read the node
-	// selector and the taint key and effect, and the CRD marks exactly those fields
-	// immutable, so the API server rejects any update that would change them before
-	// this webhook runs. taint.timeAdded is mutable, but no check reads it, and
-	// dryRun is the only other mutable spec field. An update therefore cannot change
-	// the inputs those checks read, and re-running them would only repeat the verdict
-	// create reached against the rules that were stored at that moment.
+	// Updates need no validation: the checks read only the node selector and the taint
+	// key and effect, which the CRD marks immutable, and create already validated them.
 	return nil, nil
 }
 
