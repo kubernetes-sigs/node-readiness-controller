@@ -216,13 +216,10 @@ func (r *RuleReconciler) reconcileDelete(ctx context.Context, rule *readinessv1a
 		return ctrl.Result{}, err
 	}
 
-	// Sync the ConfigMap best-effort on the delete path. Removing the finalizer is the
-	// only thing that lets a terminating rule go away, so a ConfigMap get, create or
-	// patch failure must not hold the deletion open: without ConfigMap permissions the
-	// rule would otherwise stay in Terminating forever, which is the second half of
-	// #520. The next reconcile of a rule that still exists rewrites taint-keys from
-	// the rules that remain, so a failed sync here leaves stale data until then rather
-	// than blocking the delete.
+	// Sync the ConfigMap best-effort: removing the finalizer is the only thing that lets a
+	// terminating rule go away, so a get, create or patch failure must not hold the deletion
+	// open. A failed sync leaves stale taint-keys until the next reconcile of a rule that
+	// still exists.
 	log.V(3).Info("Syncing taints configmap before removing finalizer")
 	if err := r.Controller.syncTaintsConfigMap(ctx); err != nil {
 		log.Error(err, "Failed to sync taints configmap on rule deletion, continuing with finalizer removal", "rule", rule.Name)
