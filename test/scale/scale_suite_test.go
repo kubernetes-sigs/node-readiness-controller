@@ -100,6 +100,9 @@ var _ = BeforeSuite(func() {
 	By("Applying NodeReadinessRule CRD manifests")
 	applyCRDs()
 
+	By("Creating the controller namespace")
+	createControllerNamespace()
+
 	By("Compiling node-readiness-controller manager binary")
 	controllerBinPath = buildController()
 
