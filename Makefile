@@ -15,7 +15,7 @@
 .DEFAULT_GOAL:=help
 
 # Force using a specific toolchain version to avoid issues with local installations.
-export GOTOOLCHAIN := go1.26.11
+export GOTOOLCHAIN := go1.26.12
 
 #
 # Directories.
@@ -509,7 +509,7 @@ $(KIND): # Build kind from tools folder.
 ##@ docs
 
 MDBOOK_VERSION ?= 0.5.2
-GO_VERSION ?= 1.26.11
+GO_VERSION ?= 1.26.12
 MDBOOK_SCRIPT := $(ROOT_DIR)/docs/book/install-and-build-mdbook.sh
 
 

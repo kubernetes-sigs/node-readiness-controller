@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build the manager binary
-FROM --platform=$BUILDPLATFORM golang:1.26.11 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.12 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=unknown
