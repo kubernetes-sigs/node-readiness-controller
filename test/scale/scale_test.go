@@ -48,22 +48,24 @@ var _ = Describe("Node Readiness Controller Scalability Test", func() {
 
 		// Tainting Phase
 
-		By("Applying Security Agent NodeReadinessRule resource")
+		By(fmt.Sprintf("Applying %d NodeReadinessRule resources", cfg.RuleCount))
 		taintStart := time.Now()
 		ruleManifest := strings.Replace(securityAgentRuleManifest, `enforcementMode: "continuous"`, fmt.Sprintf(`enforcementMode: "%s"`, cfg.EnforcementMode), 1)
-		applyManifest(ctx, ruleManifest)
+		applyManifest(ctx, renderPerRule(ruleManifest))
 
-		By("Applying KWOK's Stage to simulate condition false")
-		applyManifest(ctx, securityAgentStageFalseManifest)
+		By("Applying KWOK's Stages to simulate conditions false")
+		applyManifest(ctx, renderPerRule(securityAgentStageFalseManifest))
 
 		By("Waiting for the controller manager to reconcile and add taints to all nodes")
-		waitForNodeTaints(ctx, nodeCount)
+		waitForNodeTaints(ctx, nodeCount*cfg.RuleCount)
 
 		taintEnd := time.Now()
 		taintDuration := taintEnd.Sub(taintStart)
 
-		By("Deleting KWOK's Stage for condition false to avoid conflicting stages")
-		deleteStage(ctx, "security-agent-stage-false")
+		By("Deleting all KWOK Stages for conditions false to avoid conflicting stages")
+		for i := range cfg.RuleCount {
+			deleteStage(ctx, fmt.Sprintf("scale-stage-false-%d", i))
+		}
 
 		phases = append(phases, phaseStats{
 			phase: "add",
@@ -77,9 +79,9 @@ var _ = Describe("Node Readiness Controller Scalability Test", func() {
 
 		// Untainting Phase
 
-		By("Applying KWOK's Stage to simulate condition true (agent ready)")
+		By("Applying KWOK's Stages to simulate conditions true (agents ready)")
 		untaintStart := time.Now()
-		applyManifest(ctx, securityAgentStageTrueManifest)
+		applyManifest(ctx, renderPerRule(securityAgentStageTrueManifest))
 
 		By("Waiting for the controller manager to reconcile and remove taints on all nodes")
 		waitForNodeTaints(ctx, 0)

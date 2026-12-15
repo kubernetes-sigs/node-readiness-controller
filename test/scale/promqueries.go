@@ -46,32 +46,47 @@ var metricQueries = []MetricQuery{
 	},
 	{
 		Key:       "reconciliation_latency_p50",
-		QueryTmpl: "histogram_quantile(0.50, sum(rate(node_readiness_reconciliation_latency_seconds_bucket{rule=\"security-agent-readiness-rule\"}[%ds])) by (le))",
+		QueryTmpl: "histogram_quantile(0.50, sum(rate(node_readiness_reconciliation_latency_seconds_bucket{rule=~\"scale-rule-.*\"}[%ds])) by (le))",
 		Unit:      "s",
 	},
 	{
 		Key:       "reconciliation_latency_p90",
-		QueryTmpl: "histogram_quantile(0.90, sum(rate(node_readiness_reconciliation_latency_seconds_bucket{rule=\"security-agent-readiness-rule\"}[%ds])) by (le))",
+		QueryTmpl: "histogram_quantile(0.90, sum(rate(node_readiness_reconciliation_latency_seconds_bucket{rule=~\"scale-rule-.*\"}[%ds])) by (le))",
 		Unit:      "s",
 	},
 	{
 		Key:       "reconciliation_latency_p99",
-		QueryTmpl: "histogram_quantile(0.99, sum(rate(node_readiness_reconciliation_latency_seconds_bucket{rule=\"security-agent-readiness-rule\"}[%ds])) by (le))",
+		QueryTmpl: "histogram_quantile(0.99, sum(rate(node_readiness_reconciliation_latency_seconds_bucket{rule=~\"scale-rule-.*\"}[%ds])) by (le))",
 		Unit:      "s",
 	},
 	{
 		Key:       "enforcement_latency_p50",
-		QueryTmpl: "histogram_quantile(0.50, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=\"security-agent-readiness-rule\"}[%ds])) by (le))",
+		QueryTmpl: "histogram_quantile(0.50, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=~\"scale-rule-.*\"}[%ds])) by (le))",
 		Unit:      "s",
 	},
 	{
 		Key:       "enforcement_latency_p90",
-		QueryTmpl: "histogram_quantile(0.90, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=\"security-agent-readiness-rule\"}[%ds])) by (le))",
+		QueryTmpl: "histogram_quantile(0.90, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=~\"scale-rule-.*\"}[%ds])) by (le))",
 		Unit:      "s",
 	},
 	{
 		Key:       "enforcement_latency_p99",
-		QueryTmpl: "histogram_quantile(0.99, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=\"security-agent-readiness-rule\"}[%ds])) by (le))",
+		QueryTmpl: "histogram_quantile(0.99, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=~\"scale-rule-.*\"}[%ds])) by (le))",
+		Unit:      "s",
+	},
+	{
+		Key:       "enforcement_latency_remove_p50",
+		QueryTmpl: "histogram_quantile(0.50, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=~\"scale-rule-.*\",operation=\"remove\"}[%ds])) by (le))",
+		Unit:      "s",
+	},
+	{
+		Key:       "enforcement_latency_remove_p90",
+		QueryTmpl: "histogram_quantile(0.90, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=~\"scale-rule-.*\",operation=\"remove\"}[%ds])) by (le))",
+		Unit:      "s",
+	},
+	{
+		Key:       "enforcement_latency_remove_p99",
+		QueryTmpl: "histogram_quantile(0.99, sum(rate(node_readiness_enforcement_latency_seconds_bucket{rule=~\"scale-rule-.*\",operation=\"remove\"}[%ds])) by (le))",
 		Unit:      "s",
 	},
 
@@ -122,26 +137,26 @@ var metricQueries = []MetricQuery{
 	},
 	{
 		Key:       "taint_operations_add",
-		QueryTmpl: "sum(node_readiness_taint_operations_total{rule=\"security-agent-readiness-rule\",operation=\"add\"}) - (sum(node_readiness_taint_operations_total{rule=\"security-agent-readiness-rule\",operation=\"add\"} @ %.3f) or vector(0))",
+		QueryTmpl: "sum(node_readiness_taint_operations_total{rule=~\"scale-rule-.*\",operation=\"add\"}) - (sum(node_readiness_taint_operations_total{rule=~\"scale-rule-.*\",operation=\"add\"} @ %.3f) or vector(0))",
 		Unit:      "ops",
 		IsCounter: true,
 	},
 	{
 		Key:       "taint_operations_remove",
-		QueryTmpl: "sum(node_readiness_taint_operations_total{rule=\"security-agent-readiness-rule\",operation=\"remove\"}) - (sum(node_readiness_taint_operations_total{rule=\"security-agent-readiness-rule\",operation=\"remove\"} @ %.3f) or vector(0))",
+		QueryTmpl: "sum(node_readiness_taint_operations_total{rule=~\"scale-rule-.*\",operation=\"remove\"}) - (sum(node_readiness_taint_operations_total{rule=~\"scale-rule-.*\",operation=\"remove\"} @ %.3f) or vector(0))",
 		Unit:      "ops",
 		IsCounter: true,
 	},
 
 	{
 		Key:       "condition_failures_total",
-		QueryTmpl: "sum(node_readiness_condition_failures_total{rule=\"security-agent-readiness-rule\"}) - (sum(node_readiness_condition_failures_total{rule=\"security-agent-readiness-rule\"} @ %.3f) or vector(0))",
+		QueryTmpl: "sum(node_readiness_condition_failures_total{rule=~\"scale-rule-.*\"}) - (sum(node_readiness_condition_failures_total{rule=~\"scale-rule-.*\"} @ %.3f) or vector(0))",
 		Unit:      "failures",
 		IsCounter: true,
 	},
 	{
 		Key:       "operational_failures_total",
-		QueryTmpl: "sum(node_readiness_failures_total{rule=\"security-agent-readiness-rule\"}) - (sum(node_readiness_failures_total{rule=\"security-agent-readiness-rule\"} @ %.3f) or vector(0))",
+		QueryTmpl: "sum(node_readiness_failures_total{rule=~\"scale-rule-.*\"}) - (sum(node_readiness_failures_total{rule=~\"scale-rule-.*\"} @ %.3f) or vector(0))",
 		Unit:      "failures",
 		IsCounter: true,
 	},

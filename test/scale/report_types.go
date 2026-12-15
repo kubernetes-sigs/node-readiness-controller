@@ -54,6 +54,7 @@ type queryResult struct {
 
 type ScalabilityReportJSON struct {
 	NodeCount int         `json:"node_count"`
+	RuleCount int         `json:"rule_count"`
 	Mode      string      `json:"mode"`
 	Runtime   string      `json:"runtime"`
 	Phases    []PhaseJSON `json:"phases"`
@@ -76,11 +77,13 @@ type PercentilesJSON struct {
 }
 
 type LatenciesJSON struct {
-	ReconcileTime          PercentilesJSON `json:"reconcile_time"`
-	ReconciliationLatency  PercentilesJSON `json:"reconciliation_latency"`
-	RuleEvaluationDuration PercentilesJSON `json:"rule_evaluation_duration"`
-	WorkqueueQueueDuration PercentilesJSON `json:"workqueue_queue_duration"`
-	WorkqueueWorkDuration  PercentilesJSON `json:"workqueue_work_duration"`
+	ReconcileTime            PercentilesJSON `json:"reconcile_time"`
+	ReconciliationLatency    PercentilesJSON `json:"reconciliation_latency"`
+	EnforcementLatency       PercentilesJSON `json:"enforcement_latency"`
+	EnforcementLatencyRemove PercentilesJSON `json:"enforcement_latency_remove"`
+	RuleEvaluationDuration   PercentilesJSON `json:"rule_evaluation_duration"`
+	WorkqueueQueueDuration   PercentilesJSON `json:"workqueue_queue_duration"`
+	WorkqueueWorkDuration    PercentilesJSON `json:"workqueue_work_duration"`
 }
 
 type CPUUsageJSON struct {

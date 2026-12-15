@@ -115,6 +115,12 @@ func readEnvConfig() {
 		Expect(err).NotTo(HaveOccurred(), "Invalid NODE_COUNT: %s", countStr)
 		cfg.NodeCount = count
 	}
+	if countStr := os.Getenv("RULE_COUNT"); countStr != "" {
+		count, err := strconv.Atoi(countStr)
+		Expect(err).NotTo(HaveOccurred(), "Invalid RULE_COUNT: %s", countStr)
+		cfg.RuleCount = count
+	}
+	Expect(cfg.RuleCount).To(And(BeNumerically(">=", 1), BeNumerically("<=", 10)), "RULE_COUNT must be between 1 and 10")
 	if port := os.Getenv("CONTROLLER_METRICS_PORT"); port != "" {
 		cfg.MetricsPort = port
 	}
@@ -299,11 +305,13 @@ func generateScalabilityReport() {
 
 	reportData := struct {
 		NodeCount int
+		RuleCount int
 		Mode      string
 		Runtime   string
 		Phases    []queryResult
 	}{
 		NodeCount: cfg.NodeCount,
+		RuleCount: cfg.RuleCount,
 		Mode:      cfg.EnforcementMode,
 		Runtime:   cfg.Runtime,
 		Phases:    queryResults,
@@ -325,6 +333,7 @@ func generateScalabilityReport() {
 
 	jsonReport := ScalabilityReportJSON{
 		NodeCount: cfg.NodeCount,
+		RuleCount: cfg.RuleCount,
 		Mode:      cfg.EnforcementMode,
 		Runtime:   cfg.Runtime,
 		Phases:    jsonPhases,
@@ -342,12 +351,15 @@ func generateScalabilityReport() {
 		testCases := make([]JUnitTestCase, 0, len(queryResults))
 		for _, q := range queryResults {
 			testcaseID := fmt.Sprintf("%s.%s.%d.%s", cfg.Runtime, cfg.EnforcementMode, cfg.NodeCount, q.Phase)
+			if cfg.RuleCount > 1 {
+				testcaseID += fmt.Sprintf(".%drules", cfg.RuleCount)
+			}
 			props := make([]JUnitProperty, 0, len(metricQueries))
 			for _, mq := range metricQueries {
-				if val, ok := q.Metrics[mq.Key]; ok && val != "" && val != "N/A" {
+				if _, ok := q.RawMetrics[mq.Key]; ok {
 					props = append(props, JUnitProperty{
 						Name:  mq.Key,
-						Value: val,
+						Value: q.Metrics[mq.Key],
 					})
 				}
 			}

@@ -72,6 +72,16 @@ func buildPhaseJSON(q queryResult) PhaseJSON {
 				P90: getRaw("reconciliation_latency_p90"),
 				P99: getRaw("reconciliation_latency_p99"),
 			},
+			EnforcementLatency: PercentilesJSON{
+				P50: getRaw("enforcement_latency_p50"),
+				P90: getRaw("enforcement_latency_p90"),
+				P99: getRaw("enforcement_latency_p99"),
+			},
+			EnforcementLatencyRemove: PercentilesJSON{
+				P50: getRaw("enforcement_latency_remove_p50"),
+				P90: getRaw("enforcement_latency_remove_p90"),
+				P99: getRaw("enforcement_latency_remove_p99"),
+			},
 			RuleEvaluationDuration: PercentilesJSON{
 				P50: getRaw("rule_evaluation_duration_p50"),
 				P90: getRaw("rule_evaluation_duration_p90"),
@@ -185,7 +195,15 @@ func countKwokNodes(ctx context.Context, labelSelector string) (int, error) {
 	return len(nodes.Items), nil
 }
 
-func countTaintedNodes(ctx context.Context, labelSelector string, taintKey string, taintValue string) (int, error) {
+func renderPerRule(manifest string) string {
+	docs := make([]string, cfg.RuleCount)
+	for i := range docs {
+		docs[i] = strings.ReplaceAll(manifest, "__I__", strconv.Itoa(i))
+	}
+	return strings.Join(docs, "\n---\n")
+}
+
+func countReadinessTaints(ctx context.Context, labelSelector string) (int, error) {
 	client, err := getKubeClient()
 	if err != nil {
 		return 0, err
@@ -198,25 +216,29 @@ func countTaintedNodes(ctx context.Context, labelSelector string, taintKey strin
 		return 0, err
 	}
 
+	ruleTaintKeys := make(map[string]bool, cfg.RuleCount)
+	for i := range cfg.RuleCount {
+		ruleTaintKeys[fmt.Sprintf("readiness.k8s.io/ScaleRule%d", i)] = true
+	}
+
 	count := 0
 	for _, node := range nodes.Items {
 		for _, taint := range node.Spec.Taints {
-			if taint.Key == taintKey && taint.Value == taintValue {
+			if ruleTaintKeys[taint.Key] {
 				count++
-				break
 			}
 		}
 	}
 	return count, nil
 }
 
-func waitForNodeTaints(ctx context.Context, targetTaintedCount int) {
+func waitForNodeTaints(ctx context.Context, targetTaintCount int) {
 	Eventually(func(g Gomega) int {
-		count, err := countTaintedNodes(ctx, "type=kwok", "readiness.k8s.io/SecurityAgentNotReady", "pending")
+		count, err := countReadinessTaints(ctx, "type=kwok")
 		g.Expect(err).NotTo(HaveOccurred())
-		By(fmt.Sprintf("Progress: %d/%d nodes tainted", count, cfg.NodeCount))
+		By(fmt.Sprintf("Progress: %d readiness taints present (%d nodes x %d rules)", count, cfg.NodeCount, cfg.RuleCount))
 		return count
-	}).WithPolling(1 * time.Second).Should(Equal(targetTaintedCount), "Tainted node count did not reach expected target")
+	}).WithPolling(1*time.Second).Should(Equal(targetTaintCount), "Readiness taint count did not reach expected target")
 }
 
 func queryPrometheusInstant(ctx context.Context, query string, ts float64) (string, error) {
