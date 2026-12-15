@@ -43,16 +43,14 @@ func NewNodeReadinessRuleWebhook(c client.Client) *NodeReadinessRuleWebhook {
 }
 
 // validateNodeReadinessRule performs validation logic.
-//
-//nolint:unparam // isUpdate is unused until update validation returns; see #557.
-func (w *NodeReadinessRuleWebhook) validateNodeReadinessRule(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, isUpdate bool) field.ErrorList {
+func (w *NodeReadinessRuleWebhook) validateNodeReadinessRule(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule) field.ErrorList {
 	allErrs := make(field.ErrorList, 0, 4)
 
 	// Validate basic fields
 	allErrs = append(allErrs, w.validateSpec(rule.Spec)...)
 
 	// Check for conflicting rules (same taint key)
-	allErrs = append(allErrs, w.validateTaintConflicts(ctx, rule, isUpdate)...)
+	allErrs = append(allErrs, w.validateTaintConflicts(ctx, rule)...)
 
 	return allErrs
 }
@@ -75,7 +73,7 @@ func (w *NodeReadinessRuleWebhook) validateSpec(
 }
 
 // validateTaintConflicts checks for conflicting rules with the same taint key.
-func (w *NodeReadinessRuleWebhook) validateTaintConflicts(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, isUpdate bool) field.ErrorList {
+func (w *NodeReadinessRuleWebhook) validateTaintConflicts(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule) field.ErrorList {
 	var allErrs field.ErrorList
 
 	// List all existing rules
@@ -93,11 +91,6 @@ func (w *NodeReadinessRuleWebhook) validateTaintConflicts(ctx context.Context, r
 	taintField := field.NewPath("spec", "taint", "key")
 
 	for _, existingRule := range ruleList.Items {
-		// Skip self when updating
-		if isUpdate && existingRule.Name == rule.Name {
-			continue
-		}
-
 		// Check for same taint key and effect
 		if existingRule.Spec.Taint.Key == rule.Spec.Taint.Key &&
 			existingRule.Spec.Taint.Effect == rule.Spec.Taint.Effect {
@@ -166,7 +159,7 @@ func (w *NodeReadinessRuleWebhook) SetupWithManager(mgr ctrl.Manager) error {
 var _ admission.Validator[*readinessv1alpha1.NodeReadinessRule] = &NodeReadinessRuleWebhook{}
 
 func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
-	if allErrs := w.validateNodeReadinessRule(ctx, rule, false); len(allErrs) > 0 {
+	if allErrs := w.validateNodeReadinessRule(ctx, rule); len(allErrs) > 0 {
 		return nil, fmt.Errorf("validation failed: %v", allErrs)
 	}
 
