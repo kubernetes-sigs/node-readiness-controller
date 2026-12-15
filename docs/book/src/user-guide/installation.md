@@ -244,7 +244,6 @@ Detection limitations to be aware of:
 - The labels identify the artifact and its project. The `managed-by` value is self-asserted at packaging time, so it shows who packaged the manifests, not which actor applied them.
 - Helm keeps `crds/` CRDs after `helm uninstall` by design, so CRD presence alone does not prove a controller is running. Combine the label check with a check for the controller Deployment before treating an installation as live.
 - Reading CRDs requires `get` on cluster-scoped `customresourcedefinitions`, which locked-down environments may not grant; the check needs that read access.
-- An earlier attempt at an install-time guard (#440) false-positived on exactly this uninstall/reinstall path, which is why this change sticks to visibility and documentation rather than blocking installation.
 
 ---
 ## Verification
