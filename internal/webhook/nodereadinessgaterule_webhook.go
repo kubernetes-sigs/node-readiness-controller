@@ -43,14 +43,14 @@ func NewNodeReadinessRuleWebhook(c client.Client) *NodeReadinessRuleWebhook {
 }
 
 // validateNodeReadinessRule performs validation logic.
-func (w *NodeReadinessRuleWebhook) validateNodeReadinessRule(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, isUpdate bool) field.ErrorList {
+func (w *NodeReadinessRuleWebhook) validateNodeReadinessRule(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule) field.ErrorList {
 	allErrs := make(field.ErrorList, 0, 4)
 
 	// Validate basic fields
 	allErrs = append(allErrs, w.validateSpec(rule.Spec)...)
 
 	// Check for conflicting rules (same taint key)
-	allErrs = append(allErrs, w.validateTaintConflicts(ctx, rule, isUpdate)...)
+	allErrs = append(allErrs, w.validateTaintConflicts(ctx, rule)...)
 
 	return allErrs
 }
@@ -73,7 +73,7 @@ func (w *NodeReadinessRuleWebhook) validateSpec(
 }
 
 // validateTaintConflicts checks for conflicting rules with the same taint key.
-func (w *NodeReadinessRuleWebhook) validateTaintConflicts(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, isUpdate bool) field.ErrorList {
+func (w *NodeReadinessRuleWebhook) validateTaintConflicts(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule) field.ErrorList {
 	var allErrs field.ErrorList
 
 	// List all existing rules
@@ -91,11 +91,6 @@ func (w *NodeReadinessRuleWebhook) validateTaintConflicts(ctx context.Context, r
 	taintField := field.NewPath("spec", "taint", "key")
 
 	for _, existingRule := range ruleList.Items {
-		// Skip self when updating
-		if isUpdate && existingRule.Name == rule.Name {
-			continue
-		}
-
 		// Check for same taint key and effect
 		if existingRule.Spec.Taint.Key == rule.Spec.Taint.Key &&
 			existingRule.Spec.Taint.Effect == rule.Spec.Taint.Effect {
@@ -152,7 +147,8 @@ func (w *NodeReadinessRuleWebhook) generateNoExecuteWarnings(spec readinessv1alp
 	return warnings
 }
 
-// +kubebuilder:webhook:path=/validate-readiness-node-x-k8s-io-v1alpha1-nodereadinessrule,mutating=false,failurePolicy=fail,sideEffects=None,groups=readiness.node.x-k8s.io,resources=nodereadinessrules,verbs=create;update,versions=v1alpha1,name=vnodereadinessrule.readiness.node.x-k8s.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-readiness-node-x-k8s-io-v1alpha1-nodereadinessrule,mutating=false,failurePolicy=fail,sideEffects=None,groups=readiness.node.x-k8s.io,resources=nodereadinessrules,verbs=create,versions=v1alpha1,name=vnodereadinessrule.readiness.node.x-k8s.io,admissionReviewVersions=v1
+
 // SetupWithManager sets up the webhook with the manager.
 func (w *NodeReadinessRuleWebhook) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &readinessv1alpha1.NodeReadinessRule{}).
@@ -164,7 +160,7 @@ func (w *NodeReadinessRuleWebhook) SetupWithManager(mgr ctrl.Manager) error {
 var _ admission.Validator[*readinessv1alpha1.NodeReadinessRule] = &NodeReadinessRuleWebhook{}
 
 func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
-	if allErrs := w.validateNodeReadinessRule(ctx, rule, false); len(allErrs) > 0 {
+	if allErrs := w.validateNodeReadinessRule(ctx, rule); len(allErrs) > 0 {
 		return nil, fmt.Errorf("validation failed: %v", allErrs)
 	}
 
@@ -173,12 +169,8 @@ func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *rea
 	return warnings, nil
 }
 
-func (w *NodeReadinessRuleWebhook) ValidateUpdate(ctx context.Context, oldRule, newRule *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
-	// Update validations are handled at the API level, so we can skip them here to avoid redundant checks.
-	if allErrs := w.validateNodeReadinessRule(ctx, newRule, true); len(allErrs) > 0 {
-		return nil, fmt.Errorf("validation failed: %v", allErrs)
-	}
-
+// ValidateUpdate is a no-op.
+func (w *NodeReadinessRuleWebhook) ValidateUpdate(_ context.Context, _, _ *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
 	return nil, nil
 }
 
