@@ -169,9 +169,11 @@ func (w *NodeReadinessRuleWebhook) ValidateCreate(ctx context.Context, rule *rea
 }
 
 // ValidateUpdate is required by admission.Validator, which the typed webhook
-// builder takes. The API server calls this webhook for CREATE only, so an update
-// never reaches it. That is what keeps deletion working: removing a rule's
-// cleanup finalizer is an update, and it must not depend on this webhook.
+// builder takes. The shipped configuration registers this webhook for CREATE
+// only, so an update is not routed here, and that is what keeps deletion
+// working: removing a rule's cleanup finalizer is an update and must not depend
+// on this webhook. A configuration that still sent UPDATE would reach this
+// method, so it stays a no-op.
 func (w *NodeReadinessRuleWebhook) ValidateUpdate(_ context.Context, _, _ *readinessv1alpha1.NodeReadinessRule) (admission.Warnings, error) {
 	return nil, nil
 }
