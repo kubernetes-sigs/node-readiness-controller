@@ -8,7 +8,7 @@ metadata:
 spec:
   policyName: {{ include "node-readiness-controller.fullname" . }}-inject-daemonset-tolerations
   paramRef:
-    name: {{ .Values.mutatingAdmissionPolicy.configMapName }}
+    name: readiness-taints
     namespace: {{ include "node-readiness-controller.namespace" . }}
     parameterNotFoundAction: Allow
   matchResources:

@@ -184,6 +184,12 @@ func applyCRDs() {
 	Expect(err).NotTo(HaveOccurred(), "Failed to apply NodeReadinessRule CRD via Kustomize:\n%s", crdOutput)
 }
 
+func createControllerNamespace() {
+	nsCmd := exec.CommandContext(context.Background(), "kubectl", "create", "namespace", "nrr-system")
+	nsOutput, err := utils.Run(nsCmd)
+	Expect(err).NotTo(HaveOccurred(), "Failed to create controller namespace:\n%s", nsOutput)
+}
+
 func buildController() string {
 	toolsBinDir := getToolsBinDir()
 	controllerBinName := "node-readiness-controller"

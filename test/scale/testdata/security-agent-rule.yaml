@@ -6,7 +6,6 @@ spec:
   conditions:
     - type: "security.node.x-k8s.io/SecurityAgentReady"
       requiredStatus: "True"
-      defaultStatus: "False"
   taint:
     key: "readiness.k8s.io/SecurityAgentNotReady"
     effect: "NoSchedule"

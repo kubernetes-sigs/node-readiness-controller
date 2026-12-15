@@ -46,37 +46,65 @@ spec:
       - operator: Exists
       containers:
       - name: cni-status-patcher
-        image: registry.k8s.io/node-readiness-controller/node-readiness-reporter:v0.1.1
+        image: registry.k8s.io/node-readiness-controller/node-readiness-reporter:v0.6.0
         env:
           - name: CHECK_ENDPOINT
             value: "http://localhost:9099/readiness"
           - name: CONDITION_TYPE
             value: "projectcalico.org/CalicoReady"
+          - name: IMPERSONATE_NODE
+            value: "true"
 ```
 
 ### 2. Grant Permissions (RBAC)
 
-The reporter needs permission to update the Node object's status.
+The reporter uses [Constrained Impersonation](../operations/security.md#constrained-impersonation-kep-5284) (KEP-5284, requires Kubernetes v1.35+) so each DaemonSet pod can only read and update the status of the node it runs on.
 
 ```yaml
 # calico-rbac-node-status-patch-role.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: node-status-patch-role
+  name: node-readiness-impersonator
+rules:
+- apiGroups: ["authentication.k8s.io"]
+  resources: ["nodes"]
+  verbs: ["impersonate:associated-node"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: node-status-patcher-constrained
 rules:
 - apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["impersonate-on:associated-node:get"]
+- apiGroups: [""]
   resources: ["nodes/status"]
-  verbs: ["patch", "update"]
+  verbs: ["impersonate-on:associated-node:update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: calico-node-status-patch-binding
+  name: calico-node-readiness-impersonator-binding
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: node-status-patch-role
+  name: node-readiness-impersonator
+subjects:
+# Bind to CNI Reporter's ServiceAccount
+- kind: ServiceAccount
+  name: cni-reporter
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: calico-node-status-constrained-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: node-status-patcher-constrained
 subjects:
 # Bind to CNI Reporter's ServiceAccount
 - kind: ServiceAccount

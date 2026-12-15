@@ -216,11 +216,13 @@ func (r *RuleReconciler) reconcileDelete(ctx context.Context, rule *readinessv1a
 		return ctrl.Result{}, err
 	}
 
-	// Sync ConfigMap before removing finalizer so failures can be retried.
+	// Sync the ConfigMap best-effort: removing the finalizer is the only thing that lets a
+	// terminating rule go away, so a get, create or patch failure must not hold the deletion
+	// open. A failed sync leaves stale taint-keys until the next reconcile of a rule that
+	// still exists.
 	log.V(3).Info("Syncing taints configmap before removing finalizer")
 	if err := r.Controller.syncTaintsConfigMap(ctx); err != nil {
-		log.Error(err, "Failed to sync taints configmap on rule deletion", "rule", rule.Name)
-		return ctrl.Result{}, err
+		log.Error(err, "Failed to sync taints configmap on rule deletion, continuing with finalizer removal", "rule", rule.Name)
 	}
 
 	log.V(3).Info("Removing the rule from cache")
@@ -541,7 +543,9 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 			"shouldRemove", shouldRemoveTaint, "hasTaint", currentlyHasTaint)
 		// Mark bootstrap completed in bootstrap-only mode when conditions satisfied even if taint is already absent.
 		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly {
-			r.markBootstrapCompleted(ctx, node.Name, rule)
+			if err := r.markBootstrapCompleted(ctx, node.Name, rule); err != nil {
+				return fmt.Errorf("failed to mark bootstrap as completed: %w", err)
+			}
 		}
 	}
 

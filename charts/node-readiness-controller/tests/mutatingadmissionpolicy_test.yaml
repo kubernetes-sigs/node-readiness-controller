@@ -43,7 +43,6 @@ tests:
     set:
       mutatingAdmissionPolicy:
         enabled: true
-        configMapName: custom-readiness-taints
     template: templates/mutatingadmissionpolicybinding.yaml
     asserts:
       - isKind:
@@ -56,13 +55,24 @@ tests:
           value: node-readiness-controller-inject-daemonset-tolerations
       - equal:
           path: spec.paramRef.name
-          value: custom-readiness-taints
+          value: readiness-taints
       - equal:
           path: spec.paramRef.namespace
           value: test-namespace
       - equal:
           path: spec.paramRef.parameterNotFoundAction
           value: Allow
+
+  - it: binding always points at the ConfigMap the controller writes, even if a stale configMapName value is set
+    set:
+      mutatingAdmissionPolicy:
+        enabled: true
+        configMapName: custom-readiness-taints
+    template: templates/mutatingadmissionpolicybinding.yaml
+    asserts:
+      - equal:
+          path: spec.paramRef.name
+          value: readiness-taints
 
   - it: always renders configmap role and rolebinding
     template: templates/rbac.yaml

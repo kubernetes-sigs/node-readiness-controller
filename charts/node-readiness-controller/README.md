@@ -36,6 +36,8 @@ The command deploys the _node-readiness-controller_ on the Kubernetes cluster in
 
 Helm installs CRDs from the chart `crds/` directory during initial install, but Helm does not upgrade or delete CRDs from that directory during `helm upgrade` or `helm uninstall`. Before upgrading to a chart version that changes the `NodeReadinessRule` schema, apply the updated CRD from the release artifacts or from `charts/node-readiness-controller/crds`.
 
+This also applies to new CRDs. When upgrading from a release without the `NodeReadinessEvaluation` CRD, apply it from `charts/node-readiness-controller/crds` before setting `controller.enableNodeReadinessEvaluation=true`.
+
 ## Uninstalling the Chart
 
 To uninstall/delete the `my-release` deployment:
@@ -74,6 +76,8 @@ The following table lists the configurable parameters of the _node-readiness-con
 | `controller.ruleConcurrentReconciles`    | Maximum number of NodeReadinessRule objects reconciled concurrently.                                                             | `1`                                                               |
 | `controller.enableNodeStateMetrics`      | Enable per-rule aggregate node state metrics (`node_readiness_nodes_by_state` gauge).                                           | `false`                                                           |
 | `controller.pprofBindAddress`            | Bind address for the pprof debug endpoint. Leave empty to disable.                                                              | `""`                                                              |
+| `controller.logging.development`         | Run the zap logger in development mode (human-friendly console output). Leave at `false` for production structured JSON log lines at the default info level. | `false`                                                            |
+| `controller.enableNodeReadinessEvaluation` | Enable `NodeReadinessEvaluation` writes (one NRE object per node).                                                            | `false`                                                           |
 | `leaderElection.enabled`                 | Enable leader election to support multiple replicas                                                                             | `true`                                                            |
 | `leaderElection.namespace`               | Namespace for the leader election lease. Defaults to the release namespace when empty.                                          | `""`                                                              |
 | `priorityClassName`                      | The name of the priority class to add to pods                                                                                    | `system-cluster-critical`                                         |
@@ -88,7 +92,7 @@ The following table lists the configurable parameters of the _node-readiness-con
 | `podSecurityContext`                     | Security context for pod                                                                                                        | _see values.yaml_                                                 |
 | `securityContext`                        | Security context for container                                                                                                  | _see values.yaml_                                                 |
 | `terminationGracePeriodSeconds`          | Time to wait before forcefully terminating the pod                                                                              | `10`                                                              |
-| `healthProbeBindAddress`                 | The bind address for health probes                                                                                              | `:8081`                                                           |
+| `healthProbeBindAddress`                 | Bind address for health probes (`:<port>`); drives probe/NetworkPolicy ports (`"0"` or `""` disables probes)                    | `:8081`                                                           |
 | `livenessProbe`                          | Liveness probe configuration for the node-readiness-controller container                                                        | _see values.yaml_                                                 |
 | `readinessProbe`                         | Readiness probe configuration for the node-readiness-controller container                                                       | _see values.yaml_                                                 |
 | `metrics.enabled`                        | Enable the metrics endpoint and create the metrics Service (disabled by default, matching the controller default)               | `false`                                                           |

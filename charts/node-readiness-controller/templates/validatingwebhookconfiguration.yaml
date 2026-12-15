@@ -27,6 +27,6 @@ webhooks:
     rules:
       - apiGroups: ["readiness.node.x-k8s.io"]
         apiVersions: ["v1alpha1"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE"]
         resources: ["nodereadinessrules"]
 {{- end }}

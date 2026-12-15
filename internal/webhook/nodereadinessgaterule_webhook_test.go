@@ -160,7 +160,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				},
 			}
 
-			allErrs := webhook.validateTaintConflicts(ctx, newRule, false)
+			allErrs := webhook.validateTaintConflicts(ctx, newRule)
 			Expect(allErrs).To(HaveLen(1))
 			Expect(allErrs[0].Field).To(Equal("spec.taint.key"))
 			Expect(allErrs[0].Type).To(Equal(field.ErrorTypeInvalid))
@@ -205,42 +205,10 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				},
 			}
 
-			allErrs := webhook.validateTaintConflicts(ctx, newRule, false)
+			allErrs := webhook.validateTaintConflicts(ctx, newRule)
 			Expect(allErrs).To(BeEmpty()) // No conflicts - different effects
 		})
 
-		It("should allow updates to the same rule", func() {
-			// Create existing rule
-			existingRule := &readinessv1alpha1.NodeReadinessRule{
-				ObjectMeta: metav1.ObjectMeta{Name: "update-rule"},
-				Spec: readinessv1alpha1.NodeReadinessRuleSpec{
-					Conditions: []readinessv1alpha1.ConditionRequirement{
-						{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
-					},
-					Taint: corev1.Taint{
-						Key:    "readiness.k8s.io/update-key",
-						Effect: corev1.TaintEffectNoSchedule,
-					},
-					EnforcementMode: readinessv1alpha1.EnforcementModeBootstrapOnly,
-				},
-			}
-
-			// Create client with existing rule
-			fakeClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(existingRule).
-				Build()
-			webhook = NewNodeReadinessRuleWebhook(fakeClient)
-
-			// Update same rule (should not conflict with itself)
-			updatedRule := existingRule.DeepCopy()
-			updatedRule.Spec.Conditions = []readinessv1alpha1.ConditionRequirement{
-				{Type: "NetworkReady", RequiredStatus: corev1.ConditionTrue}, // Changed condition
-			}
-
-			allErrs := webhook.validateTaintConflicts(ctx, updatedRule, true) // isUpdate = true
-			Expect(allErrs).To(BeEmpty())                                     // No conflicts - updating same rule
-		})
 	})
 
 	Context("Node Selector Overlap Detection", func() {
@@ -497,6 +465,118 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 			Expect(warnings).To(BeNil())
 		})
 
+		Context("with a stored rule", func() {
+			newStoredRule := func(name string) *readinessv1alpha1.NodeReadinessRule {
+				return &readinessv1alpha1.NodeReadinessRule{
+					ObjectMeta: metav1.ObjectMeta{Name: name},
+					Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+						Conditions: []readinessv1alpha1.ConditionRequirement{
+							{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+						},
+						NodeSelector: metav1.LabelSelector{
+							MatchLabels: map[string]string{"node-role.kubernetes.io/worker": ""},
+						},
+						Taint: corev1.Taint{
+							Key:    "readiness.k8s.io/stored-key",
+							Effect: corev1.TaintEffectNoSchedule,
+						},
+						EnforcementMode: readinessv1alpha1.EnforcementModeBootstrapOnly,
+					},
+				}
+			}
+
+			var storedRule *readinessv1alpha1.NodeReadinessRule
+
+			BeforeEach(func() {
+				storedRule = newStoredRule("stored-rule")
+				c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(storedRule.DeepCopy()).Build()
+				webhook = NewNodeReadinessRuleWebhook(c)
+			})
+
+			It("should allow removing the finalizer from a terminating rule", func() {
+				oldRule := storedRule.DeepCopy()
+				oldRule.Finalizers = []string{"readiness.node.x-k8s.io/cleanup-taints"}
+				now := metav1.Now()
+				oldRule.DeletionTimestamp = &now
+				newRule := oldRule.DeepCopy()
+				newRule.Finalizers = nil
+
+				_, err := webhook.ValidateUpdate(ctx, oldRule, newRule)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("should allow a metadata-only update", func() {
+				oldRule := storedRule.DeepCopy()
+				newRule := oldRule.DeepCopy()
+				newRule.Labels = map[string]string{"team": "infra"}
+
+				_, err := webhook.ValidateUpdate(ctx, oldRule, newRule)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("should allow flipping dryRun, a mutable spec field no check reads", func() {
+				oldRule := storedRule.DeepCopy()
+				newRule := oldRule.DeepCopy()
+				newRule.Spec.DryRun = true
+
+				warnings, err := webhook.ValidateUpdate(ctx, oldRule, newRule)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(warnings).To(BeNil())
+			})
+
+			It("should still reject creating a rule that conflicts", func() {
+				conflictingRule := newStoredRule("conflicting-rule")
+				conflictingRule.Spec.Taint.Key = storedRule.Spec.Taint.Key
+
+				_, err := webhook.ValidateCreate(ctx, conflictingRule)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("conflicts with existing rule"))
+			})
+		})
+
+		// Two rules that already conflict, stored before this change existed, for
+		// example while the webhook was not installed. This is the state the no-op has
+		// to stop rejecting: the old update path ran the conflict check on every
+		// update, so neither rule could drop its cleanup finalizer and both stayed in
+		// Terminating.
+		Context("with two rules stored before this change", func() {
+			newLegacyRule := func(name string) *readinessv1alpha1.NodeReadinessRule {
+				return &readinessv1alpha1.NodeReadinessRule{
+					ObjectMeta: metav1.ObjectMeta{Name: name},
+					Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+						Conditions: []readinessv1alpha1.ConditionRequirement{
+							{Type: "Ready", RequiredStatus: corev1.ConditionTrue},
+						},
+						NodeSelector: metav1.LabelSelector{
+							MatchLabels: map[string]string{"node-role.kubernetes.io/worker": ""},
+						},
+						Taint: corev1.Taint{
+							Key:    "readiness.k8s.io/legacy-conflict-key",
+							Effect: corev1.TaintEffectNoSchedule,
+						},
+						EnforcementMode: readinessv1alpha1.EnforcementModeBootstrapOnly,
+					},
+				}
+			}
+
+			It("should allow removing the finalizer from a terminating rule", func() {
+				ruleA := newLegacyRule("legacy-rule-a")
+				ruleB := newLegacyRule("legacy-rule-b")
+				c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ruleA, ruleB).Build()
+				webhook = NewNodeReadinessRuleWebhook(c)
+
+				oldRule := ruleA.DeepCopy()
+				oldRule.Finalizers = []string{"readiness.node.x-k8s.io/cleanup-taints"}
+				now := metav1.Now()
+				oldRule.DeletionTimestamp = &now
+				newRule := oldRule.DeepCopy()
+				newRule.Finalizers = nil
+
+				_, err := webhook.ValidateUpdate(ctx, oldRule, newRule)
+				Expect(err).NotTo(HaveOccurred())
+			})
+		})
+
 		It("should allow delete operations", func() {
 			rule := &readinessv1alpha1.NodeReadinessRule{
 				ObjectMeta: metav1.ObjectMeta{Name: "delete-test"},
@@ -718,7 +798,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				},
 			}
 
-			allErrs := webhook.validateNodeReadinessRule(ctx, validRule, false)
+			allErrs := webhook.validateNodeReadinessRule(ctx, validRule)
 			Expect(allErrs).To(BeEmpty())
 
 			// Test conflicting rule
@@ -741,7 +821,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				},
 			}
 
-			allErrs = webhook.validateNodeReadinessRule(ctx, conflictingRule, false)
+			allErrs = webhook.validateNodeReadinessRule(ctx, conflictingRule)
 			Expect(allErrs).To(HaveLen(1))
 			Expect(allErrs[0].Field).To(Equal("spec.taint.key"))
 
@@ -766,7 +846,7 @@ var _ = Describe("NodeReadinessRule Validation Webhook", func() {
 				},
 			}
 
-			allErrs = webhook.validateNodeReadinessRule(ctx, invalidRule, false)
+			allErrs = webhook.validateNodeReadinessRule(ctx, invalidRule)
 			Expect(allErrs).To(HaveLen(1))
 			Expect(allErrs[0].Field).To(Equal("spec.nodeSelector"))
 

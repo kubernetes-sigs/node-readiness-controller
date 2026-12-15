@@ -1183,7 +1183,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, node) }()
 
 			// Mark as completed
-			readinessController.markBootstrapCompleted(ctx, nodeName, rule)
+			Expect(readinessController.markBootstrapCompleted(ctx, nodeName, rule)).To(Succeed())
 
 			// Should now be completed
 			Eventually(func() bool {
@@ -1242,7 +1242,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, node) }()
 
 			// Mark bootstrap completed
-			readinessController.markBootstrapCompleted(ctx, nodeName, rule)
+			Expect(readinessController.markBootstrapCompleted(ctx, nodeName, rule)).To(Succeed())
 
 			// Verify UID-based annotation was added and existing annotation is preserved
 			Eventually(func(g Gomega) {
@@ -1280,8 +1280,8 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			counter := metrics.BootstrapCompleted.WithLabelValues(rule.Name)
 			before := counterValue(counter)
 
-			readinessController.markBootstrapCompleted(ctx, nodeName, rule)
-			readinessController.markBootstrapCompleted(ctx, nodeName, rule)
+			Expect(readinessController.markBootstrapCompleted(ctx, nodeName, rule)).To(Succeed())
+			Expect(readinessController.markBootstrapCompleted(ctx, nodeName, rule)).To(Succeed())
 
 			Expect(counterValue(counter)).To(Equal(before + 1))
 		})
@@ -1311,7 +1311,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 
 			// Marking must be deferred: completion with the bootstrap taint still
 			// present would orphan the taint forever.
-			readinessController.markBootstrapCompleted(ctx, nodeName, rule)
+			Expect(readinessController.markBootstrapCompleted(ctx, nodeName, rule)).To(Succeed())
 
 			updatedNode := &corev1.Node{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, updatedNode)).To(Succeed())
@@ -1321,7 +1321,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			updatedNode.Spec.Taints = nil
 			Expect(k8sClient.Update(ctx, updatedNode)).To(Succeed())
 
-			readinessController.markBootstrapCompleted(ctx, nodeName, rule)
+			Expect(readinessController.markBootstrapCompleted(ctx, nodeName, rule)).To(Succeed())
 
 			Eventually(func() map[string]string {
 				recheckedNode := &corev1.Node{}
@@ -2054,6 +2054,82 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			err := k8sClient.Update(ctx, updatedRule)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("conditionPolicy is immutable"))
+		})
+
+		It("should reject attempts to change dryRun from omitted to true", func() {
+			// dryRun: omitted -> true
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "immutability-test-rule"}, updatedRule)).To(Succeed())
+			updatedRule.Spec.DryRun = true
+			err := k8sClient.Update(ctx, updatedRule)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dryRun cannot be changed from false to true"))
+		})
+
+		It("should reject attempts to change dryRun from explicit false to true", func() {
+			// dryRun: false -> true
+			updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "immutability-test-rule"}, updatedRule)).To(Succeed())
+			// Merge patch stores an explicit false, as kubectl apply does; the typed client would omit it.
+			Expect(k8sClient.Patch(ctx, updatedRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"spec":{"dryRun":false}}`),
+			))).To(Succeed())
+
+			updatedRule.Spec.DryRun = true
+			err := k8sClient.Update(ctx, updatedRule)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dryRun cannot be changed from false to true"))
+		})
+
+		It("should allow changing dryRun from true to explicit false", func() {
+			// dryRun: true -> false
+			dryRunRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "dryrun-true-to-false-rule"},
+				Spec:       *rule.Spec.DeepCopy(),
+			}
+			dryRunRule.Spec.DryRun = true
+			Expect(k8sClient.Create(ctx, dryRunRule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, dryRunRule) }()
+
+			Expect(k8sClient.Patch(ctx, dryRunRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"spec":{"dryRun":false}}`),
+			))).To(Succeed())
+		})
+
+		It("should allow changing dryRun from true to omitted", func() {
+			// dryRun: true -> omitted
+			dryRunRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "dryrun-true-to-omitted-rule"},
+				Spec:       *rule.Spec.DeepCopy(),
+			}
+			dryRunRule.Spec.DryRun = true
+			Expect(k8sClient.Create(ctx, dryRunRule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, dryRunRule) }()
+
+			// null removes the key, as kubectl apply does when the field is deleted from the manifest.
+			Expect(k8sClient.Patch(ctx, dryRunRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"spec":{"dryRun":null}}`),
+			))).To(Succeed())
+		})
+
+		It("should allow updating a rule that stays in dry-run", func() {
+			// dryRun: true -> true
+			dryRunRule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "dryrun-true-to-true-rule"},
+				Spec:       *rule.Spec.DeepCopy(),
+			}
+			dryRunRule.Spec.DryRun = true
+			Expect(k8sClient.Create(ctx, dryRunRule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, dryRunRule) }()
+
+			// The spec rule runs on every update, including metadata-only ones.
+			Expect(k8sClient.Patch(ctx, dryRunRule, client.RawPatch(
+				types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"test":"value"}}}`),
+			))).To(Succeed())
 		})
 	})
 
@@ -2990,7 +3066,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 
 			before := counterValue(metrics.Failures.WithLabelValues(ruleName, string(metrics.FailureReasonAnnotationPatchFailed)))
 
-			readinessController.markBootstrapCompleted(ctx, "nonexistent-node-for-bce-test", rule)
+			Expect(readinessController.markBootstrapCompleted(ctx, "nonexistent-node-for-bce-test", rule)).NotTo(Succeed())
 
 			Expect(counterValue(metrics.Failures.WithLabelValues(ruleName, string(metrics.FailureReasonAnnotationPatchFailed)))).To(Equal(before + 1))
 		})
@@ -3008,7 +3084,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 
 			before := counterValue(metrics.Failures.WithLabelValues(ruleName, string(metrics.FailureReasonAnnotationPatchFailed)))
 
-			readinessController.markBootstrapCompleted(ctx, nodeName, rule)
+			Expect(readinessController.markBootstrapCompleted(ctx, nodeName, rule)).To(Succeed())
 
 			Expect(counterValue(metrics.Failures.WithLabelValues(ruleName, string(metrics.FailureReasonAnnotationPatchFailed)))).To(Equal(before))
 		})

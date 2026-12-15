@@ -13,11 +13,15 @@ spec:
   policyTypes:
     - Ingress
     - Egress
+    {{- $probeEnabled := include "node-readiness-controller.healthProbeEnabled" . }}
+    {{- if or $probeEnabled .Values.webhook.enabled .Values.metrics.enabled .Values.networkPolicy.ingress }}
   ingress:
+    {{- if $probeEnabled }}
     # Kubelet liveness and readiness probes.
     - ports:
-        - port: 8081
+        - port: {{ include "node-readiness-controller.healthProbePort" . }}
           protocol: TCP
+    {{- end }}
     {{- if .Values.webhook.enabled }}
     # API server admission calls to the webhook server.
     - ports:
@@ -33,6 +37,9 @@ spec:
     {{- with .Values.networkPolicy.ingress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
   egress:
     # Kubernetes API server: watches, leases and status updates.
     {{- if .Values.networkPolicy.apiServerPorts }}

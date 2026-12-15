@@ -106,6 +106,7 @@ _Validation:_
 
 _Appears in:_
 - [NodeReadinessRuleSpec](#nodereadinessrulespec)
+- [RuleEvaluation](#ruleevaluation)
 
 | Field | Description |
 | --- | --- |
@@ -264,7 +265,7 @@ _Appears in:_
 | `taint` _[Taint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#taint-v1-core)_ | taint defines the specific Taint (Key, Value, and Effect) to be managed<br />on Nodes that meet the defined condition criteria.<br />The taint key must follow Kubernetes qualified name format: prefix/name<br />where prefix is 'readiness.k8s.io' (DNS subdomain) and name is a qualified<br />name (max 63 chars, alphanumeric, '-', '_', '.', must start and end with alphanumeric).<br />ref: git.k8s.io/kubernetes/staging/src/k8s.io/apimachinery/pkg/api/validate/content/kube.go#L24-L72<br />Supported effects: NoSchedule, PreferNoSchedule, NoExecute.<br />Caution: NoExecute evicts existing pods and can cause significant disruption<br />when combined with continuous enforcement mode. Prefer NoSchedule for most use cases. |  | Required: \{\} <br /> |
 | `nodeSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#labelselector-v1-meta)_ | nodeSelector limits the scope of this rule to a specific subset of Nodes.<br />An empty selector matches every Node in the cluster, so it is rejected.<br />At least one of matchLabels or matchExpressions must be set. |  | Required: \{\} <br /> |
 | `conditionPolicy` _[ConditionPolicy](#conditionpolicy)_ | conditionPolicy controls how the conditions list is evaluated.<br />"allOf" (default) requires every condition to match its requiredStatus before the taint is removed.<br />"anyOf" requires at least one condition to match its requiredStatus.<br />anyOf cannot be used with enforcementMode: bootstrap-only. |  | Enum: [allOf anyOf] <br />Optional: \{\} <br /> |
-| `dryRun` _boolean_ | dryRun when set to true, The controller will evaluate Node conditions and log intended taint modifications<br />without persisting changes to the cluster. Proposed actions are reflected in the resource status. |  | Optional: \{\} <br /> |
+| `dryRun` _boolean_ | dryRun when set to true, The controller will evaluate Node conditions and log intended taint modifications<br />without persisting changes to the cluster. Proposed actions are reflected in the resource status.<br />When omitted, the rule is enforced.<br />dryRun can only be changed from true to false. An enforced rule cannot be switched back to dry-run,<br />because dry-run removes no taints and the taints the rule already applied would be left on nodes<br />with nothing to remove them. |  | Optional: \{\} <br /> |
 
 
 #### NodeReadinessRuleStatus
@@ -308,6 +309,7 @@ _Appears in:_
 | `taintKey` _string_ | taintKey is the key of the taint managed by this rule, stamped at evaluation<br />time so this entry is self-contained without requiring a lookup of the rule.<br />Matches rule.spec.taint.key. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `taintEffect` _[TaintEffect](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#tainteffect-v1-core)_ | taintEffect is the effect of the taint managed by this rule, stamped at<br />evaluation time so this entry is self-contained without requiring a lookup<br />of the rule. Matches rule.spec.taint.effect. |  | Enum: [NoSchedule PreferNoSchedule NoExecute] <br />Required: \{\} <br /> |
 | `conditionPolicy` _[ConditionPolicy](#conditionpolicy)_ | conditionPolicy is the aggregation policy used when evaluating the conditions list,<br />stamped at evaluation time so this entry is self-contained without requiring a lookup<br />of the rule. Matches rule.spec.conditionPolicy. |  | Enum: [allOf anyOf] <br />Required: \{\} <br /> |
+| `enforcementMode` _[EnforcementMode](#enforcementmode)_ | enforcementMode is the enforcement mode under which this rule is evaluated<br />(bootstrap-only or continuous), stamped at evaluation time so this entry is<br />self-contained without requiring a lookup of the rule.<br />Matches rule.spec.enforcementMode. |  | Enum: [bootstrap-only continuous] <br />Required: \{\} <br /> |
 | `reason` _string_ | reason contains a concise, machine-readable string detailing the primary outcome. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `message` _string_ | message is a comprehensive, human-readable explanation providing further context. |  | MaxLength: 10240 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `readinessConditions` _[ConditionEvaluationResult](#conditionevaluationresult) array_ | readinessConditions provides a detailed breakdown of each condition evaluation<br />for this Node. This allows for granular debugging of which specific criteria passed/failed. |  | MaxItems: 32 <br />Optional: \{\} <br /> |

@@ -41,7 +41,11 @@ spec:
     - name: tolerationsToInject
       expression: |
         variables.taintKeys
-          .filter(key, !variables.existingTolerations.exists(t, (has(t.key) && t.key == key) || ((!has(t.key) || t.key == "") && has(t.operator) && t.operator == "Exists" && (!has(t.effect) || t.effect == "NoSchedule"))))
+          .filter(key, !variables.existingTolerations.exists(t,
+            has(t.operator) && t.operator == "Exists" &&
+            (!has(t.effect) || t.effect == "" || t.effect == "NoSchedule") &&
+            (!has(t.key) || t.key == "" || t.key == key)
+          ))
           .map(key, {
             "key": key,
             "operator": "Exists",
