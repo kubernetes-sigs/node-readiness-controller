@@ -102,6 +102,9 @@ controller:
     # output. Defaults to false, the production setting (structured JSON log
     # lines). Set to true only for local development.
     development: false
+  # -- Enable NodeReadinessEvaluation writes (one NRE object per node).
+  # Increases API writes on node updates.
+  enableNodeReadinessEvaluation: false
 
 rbac:
   create: true
