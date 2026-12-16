@@ -946,6 +946,87 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(getNRE(node.Name).Status.Rules).To(BeEmpty())
 		})
 	})
+
+	Context("anyOf rule evaluation messages", func() {
+		It("reports 'Rule satisfied' instead of 'All conditions satisfied' when an anyOf rule is partially satisfied", func() {
+			reasonAbsent, msgAbsent := buildRuleEvalReasonMessage(
+				nodereadinessiov1alpha1.RuleStatusSatisfied,
+				nodereadinessiov1alpha1.TaintStatusAbsent,
+				taintKey,
+				nil,
+			)
+			Expect(reasonAbsent).To(Equal("NodeReady"))
+			Expect(msgAbsent).To(ContainSubstring("Rule satisfied"))
+			Expect(msgAbsent).NotTo(ContainSubstring("All conditions satisfied"))
+
+			reasonPresent, msgPresent := buildRuleEvalReasonMessage(
+				nodereadinessiov1alpha1.RuleStatusSatisfied,
+				nodereadinessiov1alpha1.TaintStatusPresent,
+				taintKey,
+				nil,
+			)
+			Expect(reasonPresent).To(Equal("TaintPendingRemoval"))
+			Expect(msgPresent).To(ContainSubstring("Rule satisfied"))
+			Expect(msgPresent).NotTo(ContainSubstring("All conditions satisfied"))
+
+			rc := sharedSetup()
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "nre-anyof-node",
+					Labels: map[string]string{"node-role": "worker"},
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "CondA", Status: corev1.ConditionTrue},
+						{Type: "CondB", Status: corev1.ConditionFalse},
+					},
+				},
+			}
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "nre-anyof-rule"},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					ConditionPolicy: nodereadinessiov1alpha1.ConditionPolicyAnyOf,
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "CondA", RequiredStatus: corev1.ConditionTrue},
+						{Type: "CondB", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    taintKey,
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{"node-role": "worker"},
+					},
+				},
+			}
+
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			rc.updateRuleCache(ctx, rule)
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, node)
+				updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, updatedRule); err == nil {
+					updatedRule.Finalizers = nil
+					_ = k8sClient.Update(ctx, updatedRule)
+					_ = k8sClient.Delete(ctx, updatedRule)
+				}
+				nre := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+				if err := k8sClient.Get(ctx, nreNamespacedName(node.Name), nre); err == nil {
+					_ = k8sClient.Delete(ctx, nre)
+				}
+				rc.removeRuleFromCache(ctx, rule.Name)
+			})
+
+			reconcileNRE(rc, node.Name)
+			eval := getNRE(node.Name).Status.Rules[0]
+			Expect(eval.RuleStatus).To(Equal(nodereadinessiov1alpha1.RuleStatusSatisfied))
+			Expect(eval.Reason).To(Equal("NodeReady"))
+			Expect(eval.Message).To(ContainSubstring("Rule satisfied"))
+			Expect(eval.Message).NotTo(ContainSubstring("All conditions satisfied"))
+		})
+	})
 })
 
 // findCondition returns the condition with the given type from a slice, or nil.
