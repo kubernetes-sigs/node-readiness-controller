@@ -258,7 +258,7 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		By("creating a DaemonSet with an existing unrelated toleration")
 		dsPreserveName := "ds-preserve-and-multi-inject"
 		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsPreserveName, daemonSetOptions{
-			tolerationKey: unrelatedTolerationKey,
+			tolerations: []tolerationSpec{{Key: unrelatedTolerationKey, Operator: "Exists", Effect: "NoSchedule"}},
 		}))).To(Succeed())
 
 		By("verifying the unrelated toleration is preserved and both readiness tolerations are injected")
@@ -271,7 +271,7 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		By("creating a DaemonSet that already tolerates one of the two active readiness keys")
 		dsPartialName := "ds-partial-overlap"
 		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsPartialName, daemonSetOptions{
-			tolerationKey: admissionPolicyTaintKey,
+			tolerations: []tolerationSpec{{Key: admissionPolicyTaintKey, Operator: "Exists", Effect: "NoSchedule"}},
 		}))).To(Succeed())
 
 		By("verifying only the missing readiness toleration is appended without duplicating the existing one")
@@ -336,13 +336,62 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		By("creating a DaemonSet that already defines the readiness toleration")
 		dsDedup := "ds-existing-toleration"
 		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsDedup, daemonSetOptions{
-			tolerationKey: admissionPolicyTaintKey,
+			tolerations: []tolerationSpec{{Key: admissionPolicyTaintKey, Operator: "Exists", Effect: "NoSchedule"}},
 		}))).To(Succeed())
 
 		By("verifying the toleration is present exactly once")
 		tolerations, err := getDaemonSetTolerations(dsDedup)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(countTolerationsForKey(tolerations, admissionPolicyTaintKey)).To(Equal(1))
+	})
+
+	It("should keep existing keyless Exists tolerations without adding per-key readiness tolerations", func() {
+		By("creating two active NoSchedule NodeReadinessRules")
+		Expect(applyYAMLManifest(buildAdmissionTestRuleManifest("e2e-map-wildcard-one", admissionPolicyTaintKey, "NoSchedule"))).To(Succeed())
+		Expect(applyYAMLManifest(buildAdmissionTestRuleManifest("e2e-map-wildcard-two", admissionPolicySecondTaintKey, "NoSchedule"))).To(Succeed())
+
+		By("waiting for both taint keys to sync to readiness-taints ConfigMap and admission")
+		waitForConfigMapTaintKey(admissionPolicyTaintKey, true)
+		waitForConfigMapTaintKey(admissionPolicySecondTaintKey, true)
+		waitForAdmissionToleration(true, admissionPolicyTaintKey, admissionPolicySecondTaintKey)
+
+		By("creating a DaemonSet with a keyless Exists NoSchedule toleration")
+		dsKeylessNoSchedule := "ds-keyless-exists-noschedule"
+		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsKeylessNoSchedule, daemonSetOptions{
+			tolerations: []tolerationSpec{{Operator: "Exists", Effect: "NoSchedule"}},
+		}))).To(Succeed())
+
+		By("verifying the keyless NoSchedule toleration is kept without adding per-key readiness tolerations")
+		tolerations, err := getDaemonSetTolerations(dsKeylessNoSchedule)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tolerations).To(HaveLen(1))
+		Expect(tolerations[0]).To(Equal(tolerationSpec{Operator: "Exists", Effect: "NoSchedule"}))
+
+		By("creating a DaemonSet with a keyless Exists toleration omitting effect")
+		dsKeylessAllEffects := "ds-keyless-exists-all-effects"
+		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsKeylessAllEffects, daemonSetOptions{
+			tolerations: []tolerationSpec{{Operator: "Exists"}},
+		}))).To(Succeed())
+
+		By("verifying the wildcard toleration is kept without adding per-key readiness tolerations")
+		allEffectsTolerations, err := getDaemonSetTolerations(dsKeylessAllEffects)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(allEffectsTolerations).To(HaveLen(1))
+		Expect(allEffectsTolerations[0]).To(Equal(tolerationSpec{Operator: "Exists"}))
+
+		By("creating a DaemonSet with a keyless Exists NoExecute toleration")
+		dsKeylessNoExecute := "ds-keyless-exists-noexecute"
+		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsKeylessNoExecute, daemonSetOptions{
+			tolerations: []tolerationSpec{{Operator: "Exists", Effect: "NoExecute"}},
+		}))).To(Succeed())
+
+		By("verifying the non-matching NoExecute wildcard still receives both per-key NoSchedule tolerations")
+		noExecuteTolerations, err := getDaemonSetTolerations(dsKeylessNoExecute)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(noExecuteTolerations).To(HaveLen(3))
+		Expect(noExecuteTolerations).To(ContainElement(tolerationSpec{Operator: "Exists", Effect: "NoExecute"}))
+		Expect(countTolerationsForKey(noExecuteTolerations, admissionPolicyTaintKey)).To(Equal(1))
+		Expect(countTolerationsForKey(noExecuteTolerations, admissionPolicySecondTaintKey)).To(Equal(1))
 	})
 
 	It("should remove taint key from ConfigMap when NodeReadinessRule is deleted", func() {
@@ -380,7 +429,7 @@ type daemonSetOptions struct {
 	dsAnnotationVal  string
 	podAnnotationKey string
 	podAnnotationVal string
-	tolerationKey    string
+	tolerations      []tolerationSpec
 }
 
 func hasConfigMapTaintKey(taintKeys, key string) bool {
@@ -454,10 +503,7 @@ func buildTestDaemonSetManifest(name string, opts daemonSetOptions) string {
 	if opts.podAnnotationKey != "" {
 		podAnnSection = fmt.Sprintf("\n      annotations:\n        %s: %q", opts.podAnnotationKey, opts.podAnnotationVal)
 	}
-	tolerationsSection := ""
-	if opts.tolerationKey != "" {
-		tolerationsSection = fmt.Sprintf("\n      tolerations:\n        - key: %q\n          operator: Exists\n          effect: NoSchedule", opts.tolerationKey)
-	}
+	tolerationsSection := formatTolerationsSection(opts.tolerations)
 	return fmt.Sprintf(`
 apiVersion: apps/v1
 kind: DaemonSet
@@ -478,6 +524,33 @@ spec:
           image: registry.k8s.io/pause:3.10
           imagePullPolicy: IfNotPresent
 `, name, admissionPolicyTestNamespace, dsAnnSection, name, name, podAnnSection, tolerationsSection)
+}
+
+func formatTolerationsSection(tolerations []tolerationSpec) string {
+	var items []string
+	for _, t := range tolerations {
+		var fields []string
+		if t.Key != "" {
+			fields = append(fields, fmt.Sprintf("key: %q", t.Key))
+		}
+		if t.Operator != "" {
+			fields = append(fields, fmt.Sprintf("operator: %q", t.Operator))
+		}
+		if t.Value != "" {
+			fields = append(fields, fmt.Sprintf("value: %q", t.Value))
+		}
+		if t.Effect != "" {
+			fields = append(fields, fmt.Sprintf("effect: %q", t.Effect))
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		items = append(items, "\n        - "+strings.Join(fields, "\n          "))
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	return "\n      tolerations:" + strings.Join(items, "")
 }
 
 func getReadinessTaintsConfigMapData() (string, error) {
