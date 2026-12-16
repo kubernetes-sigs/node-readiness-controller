@@ -172,9 +172,28 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		}
 
 		By("cleaning up test DaemonSets and NodeReadinessRules")
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "daemonset", "--all",
+		_, dsDelErr := utils.Run(exec.Command("kubectl", "delete", "daemonset", "--all",
 			"-n", admissionPolicyTestNamespace, "--ignore-not-found=true"))
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "nodereadinessrule", "--all", "--ignore-not-found=true"))
+		_, ruleDelErr := utils.Run(exec.Command("kubectl", "delete", "nodereadinessrule", "--all", "--ignore-not-found=true"))
+		Expect(dsDelErr).NotTo(HaveOccurred(), "Failed to delete test DaemonSets in AfterEach")
+		Expect(ruleDelErr).NotTo(HaveOccurred(), "Failed to delete NodeReadinessRules in AfterEach")
+
+		// Ensure the controller cleared readiness-taints and the API server admission
+		// informer observed the cleared ConfigMap before the next spec starts.
+		cmName, cmErr := utils.Run(exec.Command("kubectl", "get", "configmap", readinessTaintsConfigMapName,
+			"-n", namespace, "--ignore-not-found=true", "-o", "jsonpath={.metadata.name}"))
+		Expect(cmErr).NotTo(HaveOccurred(), "Failed to check readiness-taints ConfigMap in AfterEach")
+		if strings.TrimSpace(cmName) != "" {
+			By("waiting for readiness-taints ConfigMap to be cleared")
+			Eventually(func(g Gomega) {
+				taintKeys, err := getReadinessTaintsConfigMapData()
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(taintKeys)).To(BeEmpty())
+			}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+			By("waiting for MutatingAdmissionPolicy to stop injecting cleared taint keys")
+			waitForAdmissionToleration(false, admissionPolicyTaintKey, admissionPolicySecondTaintKey, preferNoScheduleTaintKey)
+		}
 	})
 
 	It("should initialize readiness-taints ConfigMap on controller startup", func() {
@@ -199,6 +218,9 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 
 		By("waiting for taint key to sync to readiness-taints ConfigMap")
 		waitForConfigMapTaintKey(admissionPolicyTaintKey, true)
+
+		By("waiting for MutatingAdmissionPolicy to inject the taint key on server-side dry-run CREATE")
+		waitForAdmissionToleration(true, admissionPolicyTaintKey)
 
 		By("creating a new DaemonSet without readiness tolerations")
 		dsCreateName := "ds-auto-tolerate-create"
@@ -229,6 +251,9 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		By("waiting for both taint keys to sync to readiness-taints ConfigMap")
 		waitForConfigMapTaintKey(admissionPolicyTaintKey, true)
 		waitForConfigMapTaintKey(admissionPolicySecondTaintKey, true)
+
+		By("waiting for MutatingAdmissionPolicy to inject both taint keys on server-side dry-run CREATE")
+		waitForAdmissionToleration(true, admissionPolicyTaintKey, admissionPolicySecondTaintKey)
 
 		By("creating a DaemonSet with an existing unrelated toleration")
 		dsPreserveName := "ds-preserve-and-multi-inject"
@@ -262,6 +287,9 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 
 		By("waiting for taint key to sync to readiness-taints ConfigMap")
 		waitForConfigMapTaintKey(admissionPolicyTaintKey, true)
+
+		By("waiting for MutatingAdmissionPolicy to inject the taint key on server-side dry-run CREATE")
+		waitForAdmissionToleration(true, admissionPolicyTaintKey)
 
 		By("creating a DaemonSet opted out on metadata.annotations")
 		dsMetaOptOut := "ds-optout-metadata"
@@ -302,6 +330,8 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		By("verifying only the NoSchedule taint key is synced and PreferNoSchedule remains absent")
 		waitForConfigMapTaintKey(admissionPolicyTaintKey, true)
 		consistentlyMissingFromConfigMap(preferNoScheduleTaintKey)
+		waitForAdmissionToleration(true, admissionPolicyTaintKey)
+		waitForAdmissionToleration(false, preferNoScheduleTaintKey)
 
 		By("creating a DaemonSet that already defines the readiness toleration")
 		dsDedup := "ds-existing-toleration"
@@ -322,12 +352,18 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		By("waiting for taint key to appear in readiness-taints ConfigMap")
 		waitForConfigMapTaintKey(admissionPolicyTaintKey, true)
 
+		By("waiting for MutatingAdmissionPolicy to inject the taint key before deleting the rule")
+		waitForAdmissionToleration(true, admissionPolicyTaintKey)
+
 		By("deleting the NodeReadinessRule")
 		_, err := utils.Run(exec.Command("kubectl", "delete", "nodereadinessrule", "e2e-map-delete-rule"))
 		Expect(err).NotTo(HaveOccurred())
 
 		By("verifying taint key is removed from readiness-taints ConfigMap")
 		waitForConfigMapTaintKey(admissionPolicyTaintKey, false)
+
+		By("waiting for MutatingAdmissionPolicy to stop injecting the deleted rule's taint key")
+		waitForAdmissionToleration(false, admissionPolicyTaintKey)
 
 		By("verifying newly created DaemonSets no longer receive the deleted rule's toleration")
 		dsAfterDelete := "ds-after-rule-delete"
@@ -356,6 +392,21 @@ func waitForConfigMapTaintKey(key string, shouldExist bool) {
 		taintKeys, err := getReadinessTaintsConfigMapData()
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(hasConfigMapTaintKey(taintKeys, key)).To(Equal(shouldExist))
+	}, 30*time.Second, 2*time.Second).Should(Succeed())
+}
+
+func waitForAdmissionToleration(shouldExist bool, keys ...string) {
+	Eventually(func(g Gomega) {
+		tolerations, err := dryRunDaemonSetTolerations()
+		g.Expect(err).NotTo(HaveOccurred())
+		for _, key := range keys {
+			wantCount := 0
+			if shouldExist {
+				wantCount = 1
+			}
+			g.Expect(countTolerationsForKey(tolerations, key)).To(Equal(wantCount),
+				"unexpected admission dry-run toleration count for key %s", key)
+		}
 	}, 30*time.Second, 2*time.Second).Should(Succeed())
 }
 
@@ -442,6 +493,21 @@ func getDaemonSetTolerations(name string) ([]tolerationSpec, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseTolerationsOutput(output)
+}
+
+func dryRunDaemonSetTolerations() ([]tolerationSpec, error) {
+	manifest := buildTestDaemonSetManifest("admission-probe", daemonSetOptions{})
+	cmd := exec.Command("kubectl", "create", "--dry-run=server", "-f", "-", "-o", "jsonpath={.spec.template.spec.tolerations}")
+	cmd.Stdin = strings.NewReader(manifest)
+	output, err := utils.Run(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return parseTolerationsOutput(output)
+}
+
+func parseTolerationsOutput(output string) ([]tolerationSpec, error) {
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
 		return nil, nil
