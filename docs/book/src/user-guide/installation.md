@@ -127,7 +127,7 @@ helm install node-readiness-controller \
 
 Both `webhook.enabled` and `validatingWebhook.enabled` are needed. The first runs the webhook server in the controller and mounts its certificate, the second registers the `ValidatingWebhookConfiguration` with the API server.
 
-To enable automatic DaemonSet toleration injection via `MutatingAdmissionPolicy`:
+To enable automatic DaemonSet toleration injection via `MutatingAdmissionPolicy` (requires NRC >= v0.7.0):
 
 ```sh
 helm install node-readiness-controller \

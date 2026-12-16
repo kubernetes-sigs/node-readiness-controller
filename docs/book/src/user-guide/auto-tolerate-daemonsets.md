@@ -14,7 +14,7 @@ Traditionally, cluster operators had to manually patch tolerations into third-pa
 
 ## How It Works
 
-The solution leverages Kubernetes native **MutatingAdmissionPolicy** powered by the Common Expression Language (CEL), eliminating the need to run and maintain a custom mutating webhook server.
+The solution leverages Kubernetes native [**MutatingAdmissionPolicy**](https://kubernetes.io/docs/reference/access-authn-authz/mutating-admission-policy/) powered by the Common Expression Language (CEL), eliminating the need to run and maintain a custom mutating webhook server.
 
 1. **Active Taint Synchronization**:
    The Node Readiness Controller continuously monitors active `NodeReadinessRule` resources. It extracts all active `NoSchedule` taint keys starting with `readiness.k8s.io/`, sorts and deduplicates them and syncs them into the `readiness-taints` ConfigMap in the controller namespace under the `taint-keys` data entry.
@@ -93,7 +93,7 @@ kubectl apply -k config/admission-policy
 
 ## Opting Out Specific DaemonSets
 
-To prevent toleration injection on specific DaemonSets, add the `readiness.k8s.io/auto-tolerate: "false"` annotation to either the DaemonSet metadata or the embedded Pod template metadata:
+To prevent toleration injection on specific DaemonSets, add the `readiness.k8s.io/auto-tolerate: "false"` annotation to either the DaemonSet metadata or the embedded Pod template metadata. This holds non critical DaemonSets from scheduling until the node's readiness taints are lifted, providing an ordering guarantee after critical readiness components are ready:
 
 ```yaml
 apiVersion: apps/v1
