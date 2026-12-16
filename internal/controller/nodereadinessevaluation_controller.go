@@ -262,10 +262,10 @@ func buildRuleEvalReasonMessage(
 ) (reason, message string) {
 	switch {
 	case ruleStatus == readinessv1alpha1.RuleStatusSatisfied && taintStatus == readinessv1alpha1.TaintStatusAbsent:
-		return "NodeReady", fmt.Sprintf("All conditions satisfied and taint %q is absent.", taintKey)
+		return "NodeReady", fmt.Sprintf("Rule satisfied and taint %q is absent.", taintKey)
 
 	case ruleStatus == readinessv1alpha1.RuleStatusSatisfied && taintStatus == readinessv1alpha1.TaintStatusPresent:
-		return "TaintPendingRemoval", fmt.Sprintf("All conditions satisfied; taint %q is still present and pending removal.", taintKey)
+		return "TaintPendingRemoval", fmt.Sprintf("Rule satisfied; taint %q is still present and pending removal.", taintKey)
 
 	case ruleStatus == readinessv1alpha1.RuleStatusUnsatisfied && taintStatus == readinessv1alpha1.TaintStatusPresent:
 		var unsatisfied []string
