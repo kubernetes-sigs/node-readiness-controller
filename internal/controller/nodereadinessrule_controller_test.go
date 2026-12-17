@@ -876,6 +876,101 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			))
 		})
 
+		It("should not count satisfied anyOf nodes with missing conditions as riskyOperations", func() {
+			const (
+				nodeSatisfiedName   = "dry-run-anyof-satisfied"
+				nodeUnsatisfiedName = "dry-run-anyof-unsatisfied"
+				ruleName            = "dry-run-anyof-risky-rule"
+				labelKey            = "dryrun-anyof-test"
+				taintKey            = "readiness.k8s.io/anyof-dryrun"
+			)
+
+			// Node 1: CondA=True (satisfies anyOf), CondB is missing -> should NOT be risky.
+			nodeSatisfied := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodeSatisfiedName,
+					Labels: map[string]string{labelKey: "true"},
+				},
+			}
+			// Node 2: CondA=False, CondB is missing (not satisfied) -> SHOULD be risky.
+			nodeUnsatisfied := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodeUnsatisfiedName,
+					Labels: map[string]string{labelKey: "true"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, nodeSatisfied)).To(Succeed())
+			Expect(k8sClient.Create(ctx, nodeUnsatisfied)).To(Succeed())
+			nodeSatisfied.Status.Conditions = []corev1.NodeCondition{
+				{Type: "CondA", Status: corev1.ConditionTrue},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodeSatisfied)).To(Succeed())
+			nodeUnsatisfied.Status.Conditions = []corev1.NodeCondition{
+				{Type: "CondA", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodeUnsatisfied)).To(Succeed())
+			defer func() {
+				_ = k8sClient.Delete(ctx, nodeSatisfied)
+				_ = k8sClient.Delete(ctx, nodeUnsatisfied)
+			}()
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: ruleName},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					ConditionPolicy: nodereadinessiov1alpha1.ConditionPolicyAnyOf,
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "CondA", RequiredStatus: corev1.ConditionTrue},
+						{Type: "CondB", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    taintKey,
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{labelKey: "true"},
+					},
+					DryRun: true,
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, rule) }()
+
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ruleName}}
+			// First reconcile adds the finalizer; second reconcile runs processDryRun.
+			_, err := ruleReconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = ruleReconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func() nodereadinessiov1alpha1.DryRunResults {
+				updated := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: ruleName}, updated); err != nil {
+					return nodereadinessiov1alpha1.DryRunResults{}
+				}
+				return updated.Status.DryRunResults
+			}, time.Second*5).Should(SatisfyAll(
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
+					if r.AffectedNodes == nil {
+						return 0
+					}
+					return *r.AffectedNodes
+				}, Equal(int32(2))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
+					if r.TaintsToAdd == nil {
+						return 0
+					}
+					return *r.TaintsToAdd
+				}, Equal(int32(1))),
+				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
+					if r.RiskyOperations == nil {
+						return 0
+					}
+					return *r.RiskyOperations
+				}, Equal(int32(1))),
+			))
+		})
+
 		It(
 			"should satisfy a rule when an absent condition matches via defaultStatus (problem-gate scenario)",
 			func() {
