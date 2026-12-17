@@ -367,6 +367,19 @@ var _ = Describe("MutatingAdmissionPolicy DaemonSet Auto-Toleration", Ordered, f
 		Expect(tolerations).To(HaveLen(1))
 		Expect(tolerations[0]).To(Equal(tolerationSpec{Operator: "Exists", Effect: "NoSchedule"}))
 
+		By("updating the DaemonSet with a keyless Exists NoSchedule toleration")
+		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsKeylessNoSchedule, daemonSetOptions{
+			dsAnnotationKey: "e2e-updated",
+			dsAnnotationVal: "true",
+			tolerations:     []tolerationSpec{{Operator: "Exists", Effect: "NoSchedule"}},
+		}))).To(Succeed())
+
+		By("verifying UPDATE keeps the keyless NoSchedule toleration without adding per-key readiness tolerations")
+		updatedTolerations, err := getDaemonSetTolerations(dsKeylessNoSchedule)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updatedTolerations).To(HaveLen(1))
+		Expect(updatedTolerations[0]).To(Equal(tolerationSpec{Operator: "Exists", Effect: "NoSchedule"}))
+
 		By("creating a DaemonSet with a keyless Exists toleration omitting effect")
 		dsKeylessAllEffects := "ds-keyless-exists-all-effects"
 		Expect(applyYAMLManifest(buildTestDaemonSetManifest(dsKeylessAllEffects, daemonSetOptions{
