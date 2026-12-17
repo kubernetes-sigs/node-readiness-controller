@@ -2,6 +2,84 @@
 
 This page details the official releases of the Node Readiness Controller.
 
+## v0.7.0
+
+**Date:** 2026-12-17
+
+This release introduces three alpha capabilities: the `NodeReadinessEvaluation` (NRE) CRD for per-node readiness status, a `MutatingAdmissionPolicy` for automatic DaemonSet `NoSchedule` toleration injection backed by the `readiness-taints` ConfigMap, and `node-readiness-daemon`, a standalone node-local binary that watches kubelet's PodsAPI gRPC socket and reports node conditions with Server-Side Apply (requires Kubernetes 1.37+, or 1.36 with the PodsAPI feature gate enabled). Legacy per-node fields on `NodeReadinessRule.status` remain unchanged alongside NRE. CEL now blocks switching an enforced rule back to `dryRun: true`, webhook update validation is a no-op so conflicting rules can drop their finalizers, rule deletion proceeds if syncing the `readiness-taints` ConfigMap fails, and deleted-node cleanup syncs rule status for node state metrics. Both CRDs now carry recommended `app.kubernetes.io/*` labels. In the Helm chart, `controller.logging.development` is added and defaults to `false` (structured JSON logs instead of console output), NRE CRD/RBAC and flag support are added, and probe plus `NetworkPolicy` ports derive from `healthProbeBindAddress`. Go is bumped to `1.26.12`, `golang.org/x/net` to `v0.64.0`, and OpenTelemetry to `v1.47.0` for CVEs.
+
+### Upgrade Notes
+- Standard manifests (`dist/install.yaml` and `dist/install-full.yaml`) pass `--enable-node-readiness-evaluation=true` by default; apply `dist/crds.yaml` before upgrading the controller so the `NodeReadinessEvaluation` CRD exists.
+- Helm does not install new CRDs on `helm upgrade`, so the chart defaults `controller.enableNodeReadinessEvaluation` to `false`. Apply `charts/node-readiness-controller/crds/nodereadinessevaluations.readiness.node.x-k8s.io.yaml` before enabling it.
+- Helm now passes `--zap-devel=false` by default for structured JSON logging. Set `controller.logging.development=true` to keep the previous console log format.
+- `NodeReadinessRule` rules with `dryRun: false` (or omitted) can no longer be changed back to `dryRun: true`; promoting from `true` to `false` remains allowed.
+
+### Release Notes
+
+#### API Changes
+- Introduce `NodeReadinessEvaluation` (NRE) CRD and controller-side evaluation writes ([#345](https://github.com/kubernetes-sigs/node-readiness-controller/pull/345))
+- Stamp `enforcementMode` on `RuleEvaluation` entries in `NodeReadinessEvaluation` ([#509](https://github.com/kubernetes-sigs/node-readiness-controller/pull/509))
+- Block toggling `spec.dryRun` from `false` to `true` with CEL ([#543](https://github.com/kubernetes-sigs/node-readiness-controller/pull/543))
+- Stamp recommended `app.kubernetes.io/*` labels on CRDs ([#518](https://github.com/kubernetes-sigs/node-readiness-controller/pull/518))
+
+#### Features & Enhancements
+- Add `node-readiness-daemon` (alpha) to subscribe to kubelet PodsAPI and report pod-derived node conditions via Server-Side Apply ([#318](https://github.com/kubernetes-sigs/node-readiness-controller/pull/318))
+- Add `MutatingAdmissionPolicy` to inject `NoSchedule` readiness tolerations into DaemonSets from the `readiness-taints` ConfigMap ([#494](https://github.com/kubernetes-sigs/node-readiness-controller/pull/494))
+- Grant read access to `NodeReadinessEvaluation` resources in admin, editor, and viewer helper ClusterRoles ([#517](https://github.com/kubernetes-sigs/node-readiness-controller/pull/517))
+- Helm: add `NodeReadinessEvaluation` CRD, manager RBAC, drift check, and `controller.enableNodeReadinessEvaluation` flag, defaulting to `false` ([#511](https://github.com/kubernetes-sigs/node-readiness-controller/pull/511))
+- Helm: add `controller.logging.development` to configure `--zap-devel`, defaulting to `false` ([#537](https://github.com/kubernetes-sigs/node-readiness-controller/pull/537))
+
+#### Bug Fixes
+- Retry bootstrap completion when writing the completion annotation fails ([#508](https://github.com/kubernetes-sigs/node-readiness-controller/pull/508))
+- Make webhook `ValidateUpdate` a no-op so conflicting rules can remove their cleanup finalizer ([#524](https://github.com/kubernetes-sigs/node-readiness-controller/pull/524))
+- Allow rule deletion to finish when syncing the `readiness-taints` ConfigMap fails ([#554](https://github.com/kubernetes-sigs/node-readiness-controller/pull/554))
+- Check `operator` and `effect` in the `MutatingAdmissionPolicy` toleration filter so partial tolerations do not skip `NoSchedule` injection ([#544](https://github.com/kubernetes-sigs/node-readiness-controller/pull/544))
+- Sync rule status after deleted-node cleanup so node state metrics stay accurate ([#545](https://github.com/kubernetes-sigs/node-readiness-controller/pull/545))
+- Helm: drop `mutatingAdmissionPolicy.configMapName` and bind directly to `readiness-taints` ([#523](https://github.com/kubernetes-sigs/node-readiness-controller/pull/523))
+- Helm: derive container and probe ports from `healthProbeBindAddress` ([#478](https://github.com/kubernetes-sigs/node-readiness-controller/pull/478))
+- Helm: derive `NetworkPolicy` probe ingress port from `healthProbeBindAddress` ([#556](https://github.com/kubernetes-sigs/node-readiness-controller/pull/556))
+
+#### Metrics and Dashboards
+- Update Fleet Overview Grafana dashboard queries to use `node_readiness_rule_nodes` and `node_readiness_rule_matched_nodes` ([#477](https://github.com/kubernetes-sigs/node-readiness-controller/pull/477))
+
+#### Code Cleanup & Maintenance
+- Bump Go to `1.26.12` and upgrade `golang.org/x/net` to `v0.64.0` for CVEs ([#566](https://github.com/kubernetes-sigs/node-readiness-controller/pull/566))
+- Bump `go.opentelemetry.io/otel` to `v1.47.0` ([#526](https://github.com/kubernetes-sigs/node-readiness-controller/pull/526))
+- Reporter: add unit test coverage for constrained node impersonation ([#506](https://github.com/kubernetes-sigs/node-readiness-controller/pull/506))
+- Scale test: remove `defaultStatus` from the bootstrap-only rule fixture and create the `nrr-system` namespace ([#559](https://github.com/kubernetes-sigs/node-readiness-controller/pull/559))
+
+#### Documentation & Examples
+- Use constrained impersonation RBAC in reporter examples ([#527](https://github.com/kubernetes-sigs/node-readiness-controller/pull/527))
+- Add Headlamp plugin design document ([#485](https://github.com/kubernetes-sigs/node-readiness-controller/pull/485))
+- Update monitoring reference with missing metrics ([#488](https://github.com/kubernetes-sigs/node-readiness-controller/pull/488))
+- Helm: document `healthProbeBindAddress` port and `NetworkPolicy` behavior ([#558](https://github.com/kubernetes-sigs/node-readiness-controller/pull/558))
+- Fix broken PR link in v0.6.0 release notes ([#553](https://github.com/kubernetes-sigs/node-readiness-controller/pull/553))
+
+### Images
+
+The following container images are published as part of this release.
+
+```
+// Node readiness controller
+registry.k8s.io/node-readiness-controller/node-readiness-controller:v0.7.0
+
+// Report component readiness condition from the node
+registry.k8s.io/node-readiness-controller/node-readiness-reporter:v0.7.0
+
+// Node-local daemon watching kubelet PodsAPI for pod readiness (alpha)
+registry.k8s.io/node-readiness-controller/node-readiness-daemon:v0.7.0
+```
+
+### Helm Chart
+
+The Helm chart is published as an OCI artifact.
+
+```
+helm install node-readiness-controller \
+  oci://registry.k8s.io/node-readiness-controller/charts/node-readiness-controller \
+  --version 0.7.0 --namespace nrr-system --create-namespace
+```
+
 ## v0.6.0
 
 **Date:** 2026-11-13
