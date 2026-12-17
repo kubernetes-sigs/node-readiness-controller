@@ -13,10 +13,9 @@ Instead of manually creating branches and tags, the release is triggered by a pu
 
 - The Release Shepherd creates a new PR targeting the `main` branch (for minor/major releases) or a `release-*` branch (for patch releases).
 - In this PR:
-  - Update the `VERSION` file at the repository root to the new semantic version (e.g., `v0.2.0`).
-  - Update `docs/book/src/releases.md` with the release notes.
-  - Update `version` and `appVersion` in `charts/node-readiness-controller/Chart.yaml` to match, so installing the chart from a source checkout deploys the release being cut.
-  - Update any other documentation, examples, or manifests as needed for the release.
+  - Update the `VERSION` file at the repository root to the new semantic version (e.g., `v0.7.0`).
+  - Update `version` and `appVersion` in `charts/node-readiness-controller/Chart.yaml` to match (required by `hack/verify-chart-drift.sh`, so installing the chart from a source checkout deploys the release being cut).
+  - Keep `docs/book/src/releases.md` and `CHART_VERSION` doc updates out of this PR. Merge them in Step 5 after the images, Helm chart, and GitHub release are live so the website does not publish links before artifacts exist.
 - Ensure all tests are passing.
 - Once the PR is merged, the Release Automation GitHub Action will trigger.
 
@@ -35,6 +34,8 @@ After the release tag is pushed, the images and Helm chart must be built, pushed
 - Verify the images exist in the staging repository:
   ```sh
   skopeo list-tags docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-controller | grep vX.Y.Z
+  skopeo list-tags docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-daemon | grep vX.Y.Z
+  skopeo list-tags docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-reporter | grep vX.Y.Z
   ```
 - Verify the chart exists in the staging repository (replace `<chart-version>` with the version in `charts/node-readiness-controller/Chart.yaml` at the tagged commit):
   ```sh
@@ -42,20 +43,21 @@ After the release tag is pushed, the images and Helm chart must be built, pushed
   ```
 
 ### B. Create PR for Promotion
-- Identify the image digests:
+- Identify the multi-arch manifest-list (OCI index) image digests:
   ```sh
-  skopeo inspect docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-controller:vX.Y.Z --format '{{.Digest}}'
-  skopeo inspect docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-reporter:vX.Y.Z --format '{{.Digest}}'
+  skopeo inspect --raw docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-controller:vX.Y.Z | sha256sum
+  skopeo inspect --raw docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-daemon:vX.Y.Z | sha256sum
+  skopeo inspect --raw docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/node-readiness-reporter:vX.Y.Z | sha256sum
   ```
 - Identify the chart digest:
   ```sh
   skopeo inspect --raw docker://us-central1-docker.pkg.dev/k8s-staging-images/node-readiness-controller/charts/node-readiness-controller:<chart-version> | sha256sum
   ```
-  Alternatively, note the digest printed by `helm push`/`helm pull` when the chart was published/verified above.
+  Alternatively, note the digest printed by `helm show chart` or `helm pull` when the chart was verified above.
 - Fork [kubernetes/k8s.io](https://github.com/kubernetes/k8s.io).
 - Update
   `registry.k8s.io/images/k8s-staging-node-readiness-controller/images.yaml`
-  with the new digests and tags for the images and the chart ([sample PR](https://github.com/kubernetes/k8s.io/pull/9176)).
+  with the new digests and tags for the images and the chart ([sample PR](https://github.com/kubernetes/k8s.io/pull/10335)).
 - Submit the PR to `kubernetes/k8s.io`. Once it is approved and merged
   automation will schedule the promotion.
 
@@ -67,6 +69,8 @@ Before publishing the release, verify the images and chart are available at k8s-
 - Ensure the images are available at `registry.k8s.io`:
   ```sh
   skopeo list-tags docker://registry.k8s.io/node-readiness-controller/node-readiness-controller | grep vX.Y.Z
+  skopeo list-tags docker://registry.k8s.io/node-readiness-controller/node-readiness-daemon | grep vX.Y.Z
+  skopeo list-tags docker://registry.k8s.io/node-readiness-controller/node-readiness-reporter | grep vX.Y.Z
   ```
 - Ensure the chart is available at `registry.k8s.io`:
   ```sh
@@ -96,6 +100,7 @@ Before publishing the release, verify the images and chart are available at k8s-
 
 ## 5. Post-Release Tasks
 
+- Open a PR targeting `main` to add the release notes to `docs/book/src/releases.md`, update `CHART_VERSION` in `docs/book/src/user-guide/installation.md`, and update any other documentation or examples for the release.
 - Close the release tracking issue.
 - Announce the release on the `sig-node` mailing list. The subject should be: `[ANNOUNCE] Node Readiness Controller vX.Y.Z is released`.
 
