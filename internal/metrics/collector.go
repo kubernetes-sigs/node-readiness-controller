@@ -95,7 +95,7 @@ var ruleNodesDesc = prometheus.NewDesc(
 
 var blockedNodesDesc = prometheus.NewDesc(
 	"node_readiness_blocked_nodes",
-	"Number of nodes blocked by each required condition.",
+	"Number of held nodes blocked by each unsatisfied required condition. Nodes that already satisfy an anyOf rule are not counted.",
 	[]string{"rule", "condition"},
 	nil,
 )
