@@ -931,7 +931,9 @@ func (r *RuleReadinessController) processDryRun(ctx context.Context, rule *readi
 			taintsToAdd++
 		}
 
-		if missingConditions > 0 {
+		// For anyOf, missing conditions are only risky when no condition is satisfied;
+		// once any condition satisfies the rule, absent alternative conditions are expected.
+		if missingConditions > 0 && (conditionPolicy != readinessv1alpha1.ConditionPolicyAnyOf || !shouldRemoveTaint) {
 			riskyOps++
 		}
 	}
