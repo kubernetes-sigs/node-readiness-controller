@@ -25,6 +25,10 @@
 
 - [Release Notes](./releases.md)
 
+# Headlamp UI
+
+- [Headlamp Plugin](./ui/headlamp-plugin.md)
+
 # Operations
 
 - [Monitoring](./operations/monitoring.md)

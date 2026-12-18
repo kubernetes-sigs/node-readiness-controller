@@ -2,6 +2,8 @@
 
 Node Readiness Controller exposes Prometheus-compatible metrics. This page describes the Prometheus metrics exposed by Node Readiness Controller for monitoring rule evaluation, taint operations, failures, and bootstrap progress.
 
+Use the [Headlamp plugin](../ui/headlamp-plugin.md) to inspect readiness rule configuration and status alongside these metrics. Per-node condition breakdowns additionally require a controller that publishes `NodeReadinessEvaluation` resources and a plugin build that supports them; see the guide's availability and prerequisites sections.
+
 ## Metrics Endpoint
 
 The controller serves metrics on `/metrics` only when metrics are explicitly enabled. Depending on the installation, the endpoint is served either over HTTP or over HTTPS. See [Installation](../user-guide/installation.md) for deployment details.
