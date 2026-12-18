@@ -24,6 +24,12 @@ Typical taint keys look like:
 
 The segment after `readiness.k8s.io/` should describe the dependency or subsystem whose readiness is being guarded (for example, a CNI plugin, storage backend, or security agent). Treat this domain as reserved for the controller and closely related components, and avoid reusing it for unrelated taints.
 
+### Infrastructure DaemonSets & Tolerations
+
+Because `readiness.k8s.io/*` taints prevent untolerated pods from scheduling, critical node-level infrastructure running as DaemonSets (such as CNI agents, CSI drivers or hardware monitors) must tolerate these taints to initialize and bring the node to readiness.
+
+Rather than manually patching third-party DaemonSet manifests or Helm charts, you can enable automatic toleration injection via Kubernetes native `MutatingAdmissionPolicy`. See [Auto-Tolerating DaemonSets](./auto-tolerate-daemonsets.md) for architecture, configuration and opt-out options.
+
 ### Condition Evaluation Policy (`conditionPolicy`)
 
 When a rule specifies multiple conditions, the `conditionPolicy` determines how they are evaluated collectively to decide if the node should be tainted:
