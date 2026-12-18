@@ -876,6 +876,81 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			))
 		})
 
+		It("should skip already-completed bootstrap-only nodes in processAllNodesForRule", func() {
+			const (
+				nodeCompletedName = "bootstrap-skip-completed-node"
+				nodePendingName   = "bootstrap-skip-pending-node"
+				ruleName          = "bootstrap-skip-completed-rule"
+				labelKey          = "bootstrap-skip-test"
+				taintKey          = "readiness.k8s.io/bootstrap-skip"
+			)
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: ruleName},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "TestReady", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    taintKey,
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{labelKey: "true"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, rule) }()
+
+			nodeCompleted := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodeCompletedName,
+					Labels: map[string]string{labelKey: "true"},
+					Annotations: map[string]string{
+						bootstrapAnnotationKey(rule.GetUID()): bootstrapAnnotationValue(rule.Name),
+					},
+				},
+			}
+			nodePending := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodePendingName,
+					Labels: map[string]string{labelKey: "true"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, nodeCompleted)).To(Succeed())
+			Expect(k8sClient.Create(ctx, nodePending)).To(Succeed())
+			nodeCompleted.Status.Conditions = []corev1.NodeCondition{
+				{Type: "TestReady", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodeCompleted)).To(Succeed())
+			nodePending.Status.Conditions = []corev1.NodeCondition{
+				{Type: "TestReady", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodePending)).To(Succeed())
+			defer func() {
+				_ = k8sClient.Delete(ctx, nodeCompleted)
+				_ = k8sClient.Delete(ctx, nodePending)
+			}()
+
+			nodeList := &corev1.NodeList{}
+			Expect(k8sClient.List(ctx, nodeList)).To(Succeed())
+
+			_, err := ruleReconciler.Controller.processAllNodesForRule(ctx, rule, nodeList)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(rule.Status.AppliedNodes).To(ContainElement(nodePendingName))
+			Expect(rule.Status.AppliedNodes).NotTo(ContainElement(nodeCompletedName))
+
+			evalNodeNames := make([]string, 0, len(rule.Status.NodeEvaluations))
+			for _, eval := range rule.Status.NodeEvaluations {
+				evalNodeNames = append(evalNodeNames, eval.NodeName)
+			}
+			Expect(evalNodeNames).To(ContainElement(nodePendingName))
+			Expect(evalNodeNames).NotTo(ContainElement(nodeCompletedName))
+		})
+
 		It(
 			"should satisfy a rule when an absent condition matches via defaultStatus (problem-gate scenario)",
 			func() {

@@ -347,6 +347,14 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 			continue
 		}
 
+		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly && nodeHasBootstrapAnnotation(&node, rule) {
+			log.Info("Skipping bootstrap-only rule - already completed", "rule", rule.Name, "node", node.Name)
+			if r.EnableNRE {
+				r.updateNREForNode(ctx, &node)
+			}
+			continue
+		}
+
 		log.Info("Processing node for rule", "rule", rule.Name, "node", node.Name)
 		if err := r.evaluateRuleForNode(ctx, rule, &node); err != nil {
 			log.Error(err, "Failed to evaluate node for rule", "rule", rule.Name, "node", node.Name)
