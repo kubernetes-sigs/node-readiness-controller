@@ -167,6 +167,28 @@ kubectl get nodereadinessrule my-rule -o yaml
 
 Look for `dryRunResults` in the output to see which nodes would be tainted.
 
+If NodeReadinessEvaluation is enabled, you can also check a single node:
+
+```sh
+kubectl get nre <node-name> -o yaml
+```
+
+The rule's entry is marked `dryRun: true` and shows each condition's result and whether the taint is present. Its `reason` is `DryRun`, and its `message` previews what the rule would do if enforced. For a node that the rule would taint:
+
+```yaml
+status:
+  rules:
+  - dryRun: true
+    message: 'Dry run, no changes applied. If enforced: Taint "readiness.k8s.io/nfs-unhealthy" is absent but conditions are not satisfied: csi.example.com/NodePluginRegistered (current=False, required=True).'
+    reason: DryRun
+    ruleName: my-rule
+    ruleStatus: Unsatisfied
+    taintStatus: Absent
+    # other fields omitted
+```
+
+A `bootstrap-only` rule that has already completed bootstrap on the node reports `BootstrapCompleted` instead. See [Dry Run Mode](concepts.md#dry-run-mode).
+
 ## Selecting Rules
 
 Use field selectors to find rules by enforcement mode, taint key, or dry-run status:

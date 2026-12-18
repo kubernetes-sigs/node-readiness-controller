@@ -146,6 +146,11 @@ When `spec.dryRun: true` is set on a rule:
 *   The controller evaluates all nodes against the criteria.
 *   **No taints are applied or removed.**
 *   The intended actions are reported in the `status.dryRunResults` field of the `NodeReadinessRule`.
+*   If NodeReadinessEvaluation is enabled (`--enable-node-readiness-evaluation`), each matching node's `NodeReadinessEvaluation` lists the rule in `status.rules` with `dryRun: true`:
+    *   The entry reports the per-condition results and the rule's taint as observed on the node.
+    *   Its `reason` is `DryRun`, and its `message` is the one the rule would report if enforced, after the prefix `Dry run, no changes applied. If enforced:`. For example, a bootstrap taint the node registered with shows as pending removal once its conditions are met.
+    *   The exception is a `bootstrap-only` rule that has already completed bootstrap on the node. Its entry reports `BootstrapCompleted` without the prefix, because enforcement would skip that node too, and it's case closed for all modes.
+    *   Dry-run entries do not affect the node's `state` or `Available` condition.
 
 This allows you to preview exactly which nodes would be affected and identifying any potential misconfigurations (like a typo in a label selector) before they impact your cluster.
 
