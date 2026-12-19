@@ -102,6 +102,19 @@ type NodeReadinessEvaluationStatus struct {
 	Rules []RuleEvaluation `json:"rules,omitempty"`
 }
 
+// ReadinessConditionEvaluation records the observed and effective status of a condition on a Node.
+type ReadinessConditionEvaluation struct {
+	ConditionEvaluationResult `json:",inline"`
+
+	// effectiveStatus is the value compared with requiredStatus. It equals the
+	// observed status, including Unknown, when the condition is present on the
+	// Node. Only a missing condition uses defaultStatus.
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=True;False;Unknown
+	EffectiveStatus corev1.ConditionStatus `json:"effectiveStatus,omitempty"`
+}
+
 // RuleEvaluation defines the outcome of evaluating a single NodeReadinessRule against this Node.
 type RuleEvaluation struct {
 	// ruleName is the name of the NodeReadinessRule.
@@ -182,7 +195,7 @@ type RuleEvaluation struct {
 	// +listType=map
 	// +listMapKey=type
 	// +kubebuilder:validation:MaxItems=32
-	ReadinessConditions []ConditionEvaluationResult `json:"readinessConditions,omitempty"`
+	ReadinessConditions []ReadinessConditionEvaluation `json:"readinessConditions,omitempty"`
 
 	// lastEvaluatedAt records the exact moment the controller most recently assessed this rule.
 	//
