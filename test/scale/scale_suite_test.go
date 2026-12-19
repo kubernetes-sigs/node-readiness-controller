@@ -39,6 +39,7 @@ type scaleConfig struct {
 	MetricsPort              string
 	PrometheusPort           string
 	NodeCount                int
+	RuleCount                int
 	ArtifactsDir             string
 	KubeAPIQPS               string
 	KubeAPIBurst             string
@@ -57,6 +58,7 @@ var defaultScaleConfig = scaleConfig{
 	MetricsPort:     "8080",
 	PrometheusPort:  "9090",
 	NodeCount:       1000,
+	RuleCount:       1,
 	EnforcementMode: "continuous",
 	Runtime:         "binary",
 }
