@@ -102,7 +102,6 @@ func TestReconcileDeleteFinishesWhenConfigMapSyncFails(t *testing.T) {
 		Client:             deniedClient,
 		Scheme:             scheme,
 		configMapNamespace: "test-ns",
-		ruleCache:          map[string]*readinessv1alpha1.NodeReadinessRule{},
 	}
 	reconciler := &RuleReconciler{
 		Client:     deniedClient,
