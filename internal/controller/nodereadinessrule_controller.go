@@ -320,9 +320,7 @@ func (r *RuleReadinessController) cleanupDeletedNodes(ctx context.Context, rule 
 	}); err != nil {
 		return err
 	}
-	if patched != nil {
-		rule.Status = *patched.Status.DeepCopy()
-	}
+	rule.Status = *patched.Status.DeepCopy()
 	return nil
 }
 
