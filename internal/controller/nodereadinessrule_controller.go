@@ -349,6 +349,20 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 
 		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly && nodeHasBootstrapAnnotation(&node, rule) {
 			log.Info("Skipping bootstrap-only rule - already completed", "rule", rule.Name, "node", node.Name)
+			// Clear any stale failure or taint status left if a previous run restarted before persisting rule status.
+			r.clearNodeFailure(rule, node.Name)
+			delta.failures[node.Name] = nil
+			if prevEval := r.getPreviousNodeEvaluation(rule, node.Name); prevEval != nil {
+				actualTaintStatus := readinessv1alpha1.TaintStatusAbsent
+				if r.hasTaintBySpec(&node, rule.Spec.Taint) {
+					actualTaintStatus = readinessv1alpha1.TaintStatusPresent
+				}
+				if prevEval.TaintStatus != actualTaintStatus {
+					prevEval.TaintStatus = actualTaintStatus
+					prevEval.LastEvaluationTime = metav1.Now()
+					delta.evaluations[node.Name] = *prevEval
+				}
+			}
 			if r.EnableNRE {
 				r.updateNREForNode(ctx, &node)
 			}
