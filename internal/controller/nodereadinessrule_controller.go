@@ -352,19 +352,16 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 			// Clear any stale failure or taint status left if a previous run restarted before persisting rule status.
 			r.clearNodeFailure(rule, node.Name)
 			delta.failures[node.Name] = nil
+			appliedNodes = append(appliedNodes, node.Name)
+
 			actualTaintStatus := readinessv1alpha1.TaintStatusAbsent
 			if r.hasTaintBySpec(&node, rule.Spec.Taint) {
 				actualTaintStatus = readinessv1alpha1.TaintStatusPresent
 			}
-			if prevEval := r.getPreviousNodeEvaluation(rule, node.Name); prevEval != nil {
-				if prevEval.TaintStatus != actualTaintStatus {
-					prevEval.TaintStatus = actualTaintStatus
-					prevEval.LastEvaluationTime = metav1.Now()
-					delta.evaluations[node.Name] = *prevEval
-				}
-			} else {
-				// Record an evaluation entry without mutating taints or incrementing failure metrics
-				// so SyncNodeStateMetrics does not undercount ready nodes after a restart.
+			prevEval := r.getPreviousNodeEvaluation(rule, node.Name)
+			if prevEval == nil || prevEval.TaintStatus != actualTaintStatus {
+				// Record or refresh the evaluation snapshot without mutating taints or incrementing failure metrics
+				// so SyncNodeStateMetrics and ConditionResults stay accurate after a restart.
 				conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
 				for _, condReq := range rule.Spec.Conditions {
 					effectiveStatus, conditionFound := r.getConditionStatus(&node, condReq.Type, condReq.GetDefaultStatus())
