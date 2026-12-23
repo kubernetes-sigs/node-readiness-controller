@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -946,8 +947,12 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			nodeList := &corev1.NodeList{}
 			Expect(k8sClient.List(ctx, nodeList)).To(Succeed())
 
+			failuresBefore := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
 			delta, err := ruleReconciler.Controller.processAllNodesForRule(ctx, rule, nodeList)
 			Expect(err).NotTo(HaveOccurred())
+			failuresAfter := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
+			// Only nodePending should increment ConditionEvaluationFailures; nodeCompleted is skipped.
+			Expect(failuresAfter - failuresBefore).To(Equal(float64(1)))
 
 			Expect(rule.Status.AppliedNodes).To(ContainElement(nodePendingName))
 			Expect(rule.Status.AppliedNodes).NotTo(ContainElement(nodeCompletedName))
@@ -959,6 +964,22 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			Expect(completedEval).NotTo(BeNil())
 			Expect(completedEval.TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusAbsent))
 			Expect(delta.evaluations).To(HaveKey(nodeCompletedName))
+
+			// Also verify the restart-before-first-evaluation case (prevEval == nil):
+			// an evaluation entry is recorded with TaintStatus=Absent so SyncNodeStateMetrics
+			// still counts the completed node as ready, without incrementing failure metrics.
+			rule.Status.NodeEvaluations = nil
+			failuresBeforeSecondPass := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
+			delta2, err := ruleReconciler.Controller.processAllNodesForRule(ctx, rule, &corev1.NodeList{Items: []corev1.Node{*nodeCompleted}})
+			Expect(err).NotTo(HaveOccurred())
+			failuresAfterSecondPass := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
+			Expect(failuresAfterSecondPass).To(Equal(failuresBeforeSecondPass))
+
+			completedEvalAfterRestart := findNodeEvaluation(rule.Status.NodeEvaluations, nodeCompletedName)
+			Expect(completedEvalAfterRestart).NotTo(BeNil())
+			Expect(completedEvalAfterRestart.TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusAbsent))
+			Expect(completedEvalAfterRestart.ConditionResults).To(HaveLen(1))
+			Expect(delta2.evaluations).To(HaveKey(nodeCompletedName))
 		})
 
 		It("should update NRE with BootstrapCompleted and retain SLI timestamps when EnableNRE is true", func() {
