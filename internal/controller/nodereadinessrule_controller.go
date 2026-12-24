@@ -894,6 +894,9 @@ func (r *RuleReadinessController) processDryRun(ctx context.Context, rule *readi
 		if !r.ruleAppliesTo(ctx, rule, &node) {
 			continue
 		}
+		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly && nodeHasBootstrapAnnotation(&node, rule) {
+			continue
+		}
 
 		affectedNodes++
 
