@@ -988,6 +988,16 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			Expect(completedEval.ConditionResults[0].CurrentStatus).To(Equal(corev1.ConditionFalse))
 			Expect(completedEval.LastEvaluationTime.After(staleEvalTime.Time)).To(BeTrue())
 
+			// When TaintStatus already matches, LastEvaluationTime and ConditionResults
+			// should remain unchanged for the already-completed node.
+			deltaNoop, err := ruleReconciler.Controller.processAllNodesForRule(ctx, persistedRule, &corev1.NodeList{Items: []corev1.Node{*nodeCompleted}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(deltaNoop.evaluations).NotTo(HaveKey(nodeCompletedName))
+			unchangedEval := findNodeEvaluation(persistedRule.Status.NodeEvaluations, nodeCompletedName)
+			Expect(unchangedEval).NotTo(BeNil())
+			Expect(unchangedEval.LastEvaluationTime).To(Equal(completedEval.LastEvaluationTime))
+			Expect(unchangedEval.ConditionResults).To(Equal(completedEval.ConditionResults))
+
 			// Also verify the restart-before-first-evaluation case (prevEval == nil):
 			// an evaluation entry is recorded with TaintStatus=Absent so SyncNodeStateMetrics
 			// still counts the completed node as ready, without incrementing failure metrics.

@@ -364,17 +364,8 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 				// so SyncNodeStateMetrics and ConditionResults stay accurate after a restart.
 				conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
 				for _, condReq := range rule.Spec.Conditions {
-					effectiveStatus, conditionFound := r.getConditionStatus(&node, condReq.Type, condReq.GetDefaultStatus())
-					observedStatus := effectiveStatus
-					if !conditionFound {
-						observedStatus = corev1.ConditionUnknown
-					}
-					conditionResults = append(conditionResults, readinessv1alpha1.ConditionEvaluationResult{
-						Type:           condReq.Type,
-						CurrentStatus:  observedStatus,
-						RequiredStatus: condReq.RequiredStatus,
-						DefaultStatus:  condReq.GetDefaultStatus(),
-					})
+					result, _, _ := r.evaluateConditionRequirement(&node, condReq)
+					conditionResults = append(conditionResults, result)
 				}
 				r.updateNodeEvaluationStatus(rule, node.Name, conditionResults, actualTaintStatus)
 				if eval := r.getPreviousNodeEvaluation(rule, node.Name); eval != nil {
@@ -437,6 +428,31 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 	return delta, errors.Join(errs...)
 }
 
+// evaluateConditionRequirement evaluates a single condition requirement against a node
+// and returns the audit result along with the effective status and whether it matched.
+func (r *RuleReadinessController) evaluateConditionRequirement(
+	node *corev1.Node,
+	condReq readinessv1alpha1.ConditionRequirement,
+) (result readinessv1alpha1.ConditionEvaluationResult, effectiveStatus corev1.ConditionStatus, satisfied bool) {
+	effectiveStatus, conditionFound := r.getConditionStatus(node, condReq.Type, condReq.GetDefaultStatus())
+	satisfied = effectiveStatus == condReq.RequiredStatus
+
+	// observedStatus is the condition status of a node without applying the default
+	// fallback in case the condition is not found.
+	observedStatus := effectiveStatus
+	if !conditionFound {
+		observedStatus = corev1.ConditionUnknown
+	}
+
+	result = readinessv1alpha1.ConditionEvaluationResult{
+		Type:           condReq.Type,
+		CurrentStatus:  observedStatus,
+		RequiredStatus: condReq.RequiredStatus,
+		DefaultStatus:  condReq.GetDefaultStatus(),
+	}
+	return result, effectiveStatus, satisfied
+}
+
 // evaluateRuleForNode evaluates a single rule against a single node.
 func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) error {
 	timer := prometheus.NewTimer(metrics.EvaluationDuration.WithLabelValues(rule.Name))
@@ -450,12 +466,7 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	anySatisfied := false
 
 	for _, condReq := range rule.Spec.Conditions {
-		effectiveStatus, conditionFound := r.getConditionStatus(
-			node,
-			condReq.Type,
-			condReq.GetDefaultStatus(),
-		)
-		satisfied := effectiveStatus == condReq.RequiredStatus
+		result, effectiveStatus, satisfied := r.evaluateConditionRequirement(node, condReq)
 
 		if !satisfied {
 			allSatisfied = false
@@ -464,22 +475,10 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 			anySatisfied = true
 		}
 
-		// observedStatus is the condition status of a node without applying the default
-		// fallback in case the condition is not found.
-		observedStatus := effectiveStatus
-		if !conditionFound {
-			observedStatus = corev1.ConditionUnknown
-		}
-
-		conditionResults = append(conditionResults, readinessv1alpha1.ConditionEvaluationResult{
-			Type:           condReq.Type,
-			CurrentStatus:  observedStatus,
-			RequiredStatus: condReq.RequiredStatus,
-			DefaultStatus:  condReq.GetDefaultStatus(),
-		})
+		conditionResults = append(conditionResults, result)
 
 		log.V(1).Info("Condition evaluation", "node", node.Name, "rule", rule.Name,
-			"conditionType", condReq.Type, "observed", observedStatus,
+			"conditionType", condReq.Type, "observed", result.CurrentStatus,
 			"effective", effectiveStatus, "required", condReq.RequiredStatus,
 			"satisfied", satisfied)
 	}
