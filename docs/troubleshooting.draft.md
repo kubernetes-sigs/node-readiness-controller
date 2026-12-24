@@ -55,10 +55,10 @@ kubectl get crd nodereadinessrules.readiness.node.x-k8s.io
 
 ### Debugging
 
-Enable verbose logging:
+Enable verbose logging (use `--type=json` to append instead of replacing the entire `args` list):
 
 ```sh
-# Edit controller deployment to add debug flags
 kubectl patch deployment -n nrrcontroller-system nrrcontroller-controller-manager \
-  -p '{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--zap-log-level=debug"]}]}}}}'
+  --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--zap-log-level=debug"}]'
 ```

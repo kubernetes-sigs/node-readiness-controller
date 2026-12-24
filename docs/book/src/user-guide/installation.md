@@ -338,8 +338,12 @@ kubectl describe clusterrole nrr-manager-role
 It requires `nodes` (update/patch) and `nodereadinessrules` (all) access.
 
 **Debug Logging**
-To enable verbose logging for deeper investigation:
+To enable verbose logging without overwriting existing flags (a strategic merge patch replaces the entire `args` list and drops flags such as `--leader-elect`, `--enable-node-readiness-evaluation`, `--enable-webhook`, and metrics options), append `--zap-log-level=debug` with a JSON patch:
 ```sh
 kubectl patch deployment -n nrr-system nrr-controller-manager \
-  -p '{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--zap-log-level=debug"]}]}}}}'
+  --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--zap-log-level=debug"}]'
 ```
+
+> [!NOTE]
+> The command above assumes the `manager` container is at index `0` and already has an `args` list (true for the default Kustomize, release manifest, and Helm deployments). Replace `nrr-system` and `nrr-controller-manager` if you customized the namespace or release name. To revert, remove the added entry from `args` (or run `kubectl edit deployment -n nrr-system nrr-controller-manager`).
