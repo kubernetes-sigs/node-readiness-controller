@@ -902,10 +902,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, nodeCompleted)).To(Succeed())
 			Expect(k8sClient.Create(ctx, nodePending)).To(Succeed())
-			nodeCompleted.Status.Conditions = []corev1.NodeCondition{
-				{Type: "TestReady", Status: corev1.ConditionFalse},
-			}
-			Expect(k8sClient.Status().Update(ctx, nodeCompleted)).To(Succeed())
+			// Leave TestReady missing on nodeCompleted to verify it is not counted in RiskyOperations.
 			nodePending.Status.Conditions = []corev1.NodeCondition{
 				{Type: "TestReady", Status: corev1.ConditionFalse},
 			}
@@ -916,7 +913,10 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			}()
 
 			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
-				ObjectMeta: metav1.ObjectMeta{Name: ruleName},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       ruleName,
+					Finalizers: []string{finalizerName},
+				},
 				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
 					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
 						{Type: "TestReady", RequiredStatus: corev1.ConditionTrue},
@@ -933,13 +933,16 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, rule) }()
+			defer func() {
+				latest := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: ruleName}, latest); err == nil {
+					latest.Finalizers = nil
+					_ = k8sClient.Update(ctx, latest)
+				}
+				_ = k8sClient.Delete(ctx, rule)
+			}()
 
-			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: ruleName}}
-			// First reconcile adds the finalizer; second reconcile runs processDryRun.
-			_, err := ruleReconciler.Reconcile(ctx, req)
-			Expect(err).NotTo(HaveOccurred())
-			_, err = ruleReconciler.Reconcile(ctx, req)
+			_, err := ruleReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ruleName}})
 			Expect(err).NotTo(HaveOccurred())
 
 			Eventually(func() nodereadinessiov1alpha1.DryRunResults {
@@ -949,24 +952,10 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 				}
 				return updated.Status.DryRunResults
 			}, time.Second*5).Should(SatisfyAll(
-				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
-					if r.AffectedNodes == nil {
-						return 0
-					}
-					return *r.AffectedNodes
-				}, Equal(int32(1))),
-				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
-					if r.TaintsToAdd == nil {
-						return 0
-					}
-					return *r.TaintsToAdd
-				}, Equal(int32(1))),
-				WithTransform(func(r nodereadinessiov1alpha1.DryRunResults) int32 {
-					if r.TaintsToRemove == nil {
-						return 0
-					}
-					return *r.TaintsToRemove
-				}, Equal(int32(0))),
+				HaveField("AffectedNodes", HaveValue(Equal(int32(2)))),
+				HaveField("TaintsToAdd", HaveValue(Equal(int32(1)))),
+				HaveField("TaintsToRemove", HaveValue(Equal(int32(0)))),
+				HaveField("RiskyOperations", HaveValue(Equal(int32(0)))),
 			))
 		})
 

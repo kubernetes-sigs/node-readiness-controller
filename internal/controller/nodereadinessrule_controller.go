@@ -894,11 +894,12 @@ func (r *RuleReadinessController) processDryRun(ctx context.Context, rule *readi
 		if !r.ruleAppliesTo(ctx, rule, &node) {
 			continue
 		}
+
+		affectedNodes++
+
 		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly && nodeHasBootstrapAnnotation(&node, rule) {
 			continue
 		}
-
-		affectedNodes++
 
 		// Simulate rule evaluation using the rule's conditionPolicy
 		conditionPolicy := rule.Spec.GetConditionPolicy()
