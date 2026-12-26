@@ -876,6 +876,89 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			))
 		})
 
+		It("should skip already-completed bootstrap-only nodes in processDryRun", func() {
+			const (
+				nodeCompletedName = "dry-run-bootstrap-completed"
+				nodePendingName   = "dry-run-bootstrap-pending"
+				ruleName          = "dry-run-bootstrap-skip-rule"
+				labelKey          = "dryrun-bootstrap-skip"
+				taintKey          = "readiness.k8s.io/dryrun-bootstrap-skip"
+			)
+
+			nodeCompleted := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodeCompletedName,
+					Labels: map[string]string{labelKey: "true"},
+					Annotations: map[string]string{
+						legacyBootstrapAnnotationKey(ruleName): "true",
+					},
+				},
+			}
+			nodePending := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodePendingName,
+					Labels: map[string]string{labelKey: "true"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, nodeCompleted)).To(Succeed())
+			Expect(k8sClient.Create(ctx, nodePending)).To(Succeed())
+			// Leave TestReady missing on nodeCompleted to verify it is not counted in RiskyOperations.
+			nodePending.Status.Conditions = []corev1.NodeCondition{
+				{Type: "TestReady", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodePending)).To(Succeed())
+			defer func() {
+				_ = k8sClient.Delete(ctx, nodeCompleted)
+				_ = k8sClient.Delete(ctx, nodePending)
+			}()
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       ruleName,
+					Finalizers: []string{finalizerName},
+				},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "TestReady", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    taintKey,
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{labelKey: "true"},
+					},
+					DryRun: true,
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			defer func() {
+				latest := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: ruleName}, latest); err == nil {
+					latest.Finalizers = nil
+					_ = k8sClient.Update(ctx, latest)
+				}
+				_ = k8sClient.Delete(ctx, rule)
+			}()
+
+			_, err := ruleReconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: ruleName}})
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func() nodereadinessiov1alpha1.DryRunResults {
+				updated := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: ruleName}, updated); err != nil {
+					return nodereadinessiov1alpha1.DryRunResults{}
+				}
+				return updated.Status.DryRunResults
+			}, time.Second*5).Should(SatisfyAll(
+				HaveField("AffectedNodes", HaveValue(Equal(int32(2)))),
+				HaveField("TaintsToAdd", HaveValue(Equal(int32(1)))),
+				HaveField("TaintsToRemove", HaveValue(Equal(int32(0)))),
+				HaveField("RiskyOperations", HaveValue(Equal(int32(0)))),
+			))
+		})
+
 		It(
 			"should satisfy a rule when an absent condition matches via defaultStatus (problem-gate scenario)",
 			func() {
