@@ -347,37 +347,6 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 			continue
 		}
 
-		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly && nodeHasBootstrapAnnotation(&node, rule) {
-			log.Info("Skipping bootstrap-only rule - already completed", "rule", rule.Name, "node", node.Name)
-			// Clear any stale failure or taint status left if a previous run restarted before persisting rule status.
-			r.clearNodeFailure(rule, node.Name)
-			delta.failures[node.Name] = nil
-			appliedNodes = append(appliedNodes, node.Name)
-
-			actualTaintStatus := readinessv1alpha1.TaintStatusAbsent
-			if r.hasTaintBySpec(&node, rule.Spec.Taint) {
-				actualTaintStatus = readinessv1alpha1.TaintStatusPresent
-			}
-			prevEval := r.getPreviousNodeEvaluation(rule, node.Name)
-			if prevEval == nil || prevEval.TaintStatus != actualTaintStatus {
-				// Record or refresh the evaluation snapshot without mutating taints or incrementing failure metrics
-				// so SyncNodeStateMetrics and ConditionResults stay accurate after a restart.
-				conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
-				for _, condReq := range rule.Spec.Conditions {
-					result, _, _ := r.evaluateConditionRequirement(&node, condReq)
-					conditionResults = append(conditionResults, result)
-				}
-				r.updateNodeEvaluationStatus(rule, node.Name, conditionResults, actualTaintStatus)
-				if eval := r.getPreviousNodeEvaluation(rule, node.Name); eval != nil {
-					delta.evaluations[node.Name] = *eval
-				}
-			}
-			if r.EnableNRE {
-				r.updateNREForNode(ctx, &node)
-			}
-			continue
-		}
-
 		log.Info("Processing node for rule", "rule", rule.Name, "node", node.Name)
 		if err := r.evaluateRuleForNode(ctx, rule, &node); err != nil {
 			log.Error(err, "Failed to evaluate node for rule", "rule", rule.Name, "node", node.Name)
@@ -428,36 +397,14 @@ func (r *RuleReadinessController) processAllNodesForRule(ctx context.Context, ru
 	return delta, errors.Join(errs...)
 }
 
-// evaluateConditionRequirement evaluates a single condition requirement against a node
-// and returns the audit result along with the effective status and whether it matched.
-func (r *RuleReadinessController) evaluateConditionRequirement(
-	node *corev1.Node,
-	condReq readinessv1alpha1.ConditionRequirement,
-) (result readinessv1alpha1.ConditionEvaluationResult, effectiveStatus corev1.ConditionStatus, satisfied bool) {
-	effectiveStatus, conditionFound := r.getConditionStatus(node, condReq.Type, condReq.GetDefaultStatus())
-	satisfied = effectiveStatus == condReq.RequiredStatus
-
-	// observedStatus is the condition status of a node without applying the default
-	// fallback in case the condition is not found.
-	observedStatus := effectiveStatus
-	if !conditionFound {
-		observedStatus = corev1.ConditionUnknown
-	}
-
-	result = readinessv1alpha1.ConditionEvaluationResult{
-		Type:           condReq.Type,
-		CurrentStatus:  observedStatus,
-		RequiredStatus: condReq.RequiredStatus,
-		DefaultStatus:  condReq.GetDefaultStatus(),
-	}
-	return result, effectiveStatus, satisfied
-}
-
 // evaluateRuleForNode evaluates a single rule against a single node.
 func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) error {
 	timer := prometheus.NewTimer(metrics.EvaluationDuration.WithLabelValues(rule.Name))
 	defer timer.ObserveDuration()
 	log := ctrl.LoggerFrom(ctx)
+
+	bootstrapCompleted := rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly &&
+		nodeHasBootstrapAnnotation(node, rule)
 
 	// Evaluate all conditions, accumulating the policy result alongside per-condition results.
 	conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
@@ -466,21 +413,57 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	anySatisfied := false
 
 	for _, condReq := range rule.Spec.Conditions {
-		result, effectiveStatus, satisfied := r.evaluateConditionRequirement(node, condReq)
+		effectiveStatus, conditionFound := r.getConditionStatus(
+			node,
+			condReq.Type,
+			condReq.GetDefaultStatus(),
+		)
+		satisfied := effectiveStatus == condReq.RequiredStatus
 
 		if !satisfied {
 			allSatisfied = false
-			metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, condReq.Type).Inc()
+			if !bootstrapCompleted {
+				metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, condReq.Type).Inc()
+			}
 		} else {
 			anySatisfied = true
 		}
 
-		conditionResults = append(conditionResults, result)
+		// observedStatus is the condition status of a node without applying the default
+		// fallback in case the condition is not found.
+		observedStatus := effectiveStatus
+		if !conditionFound {
+			observedStatus = corev1.ConditionUnknown
+		}
+
+		conditionResults = append(conditionResults, readinessv1alpha1.ConditionEvaluationResult{
+			Type:           condReq.Type,
+			CurrentStatus:  observedStatus,
+			RequiredStatus: condReq.RequiredStatus,
+			DefaultStatus:  condReq.GetDefaultStatus(),
+		})
 
 		log.V(1).Info("Condition evaluation", "node", node.Name, "rule", rule.Name,
-			"conditionType", condReq.Type, "observed", result.CurrentStatus,
+			"conditionType", condReq.Type, "observed", observedStatus,
 			"effective", effectiveStatus, "required", condReq.RequiredStatus,
 			"satisfied", satisfied)
+	}
+
+	currentlyHasTaint := r.hasTaintBySpec(node, rule.Spec.Taint)
+	prevEval := r.getPreviousNodeEvaluation(rule, node.Name)
+
+	// Already-completed bootstrap-only nodes must not mutate taints or emit failure/taint metrics,
+	// but still record/refresh NodeEvaluations if missing or if TaintStatus is stale after a restart.
+	if bootstrapCompleted {
+		log.Info("Skipping bootstrap-only rule - already completed", "node", node.Name, "rule", rule.Name)
+		taintStatus := readinessv1alpha1.TaintStatusAbsent
+		if currentlyHasTaint {
+			taintStatus = readinessv1alpha1.TaintStatusPresent
+		}
+		if prevEval == nil || prevEval.TaintStatus != taintStatus {
+			r.updateNodeEvaluationStatus(rule, node.Name, conditionResults, taintStatus)
+		}
+		return nil
 	}
 
 	// Determine taint action: allOf requires every condition satisfied; anyOf requires at least one.
@@ -488,12 +471,11 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	if conditionPolicy == readinessv1alpha1.ConditionPolicyAnyOf {
 		shouldRemoveTaint = anySatisfied
 	}
-	currentlyHasTaint := r.hasTaintBySpec(node, rule.Spec.Taint)
 
 	log.Info("Evaluation result", "node", node.Name, "rule", rule.Name,
 		"conditionPolicy", rule.Spec.GetConditionPolicy(), "conditionsSatisfied", shouldRemoveTaint, "hasTaint", currentlyHasTaint)
 
-	isFirstEvaluation := r.getPreviousNodeEvaluation(rule, node.Name) == nil
+	isFirstEvaluation := prevEval == nil
 
 	// Calculate the latest transition time globally so all metrics can share it.
 	// We intentionally isolate the most recent transition time among all required conditions.

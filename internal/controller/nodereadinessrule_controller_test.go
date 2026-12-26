@@ -992,7 +992,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			// should remain unchanged for the already-completed node.
 			deltaNoop, err := ruleReconciler.Controller.processAllNodesForRule(ctx, persistedRule, &corev1.NodeList{Items: []corev1.Node{*nodeCompleted}})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(deltaNoop.evaluations).NotTo(HaveKey(nodeCompletedName))
+			Expect(ruleReconciler.Controller.updateRuleStatus(ctx, persistedRule, deltaNoop)).To(Succeed())
 			unchangedEval := findNodeEvaluation(persistedRule.Status.NodeEvaluations, nodeCompletedName)
 			Expect(unchangedEval).NotTo(BeNil())
 			Expect(unchangedEval.LastEvaluationTime).To(Equal(completedEval.LastEvaluationTime))
@@ -1001,6 +1001,7 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			// Also verify the restart-before-first-evaluation case (prevEval == nil):
 			// an evaluation entry is recorded with TaintStatus=Absent so SyncNodeStateMetrics
 			// still counts the completed node as ready, without incrementing failure metrics.
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, persistedRule)).To(Succeed())
 			persistedRule.Status.NodeEvaluations = nil
 			Expect(k8sClient.Status().Update(ctx, persistedRule)).To(Succeed())
 
