@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -874,6 +875,239 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 					return *r.RiskyOperations
 				}, BeNumerically(">=", int32(1))),
 			))
+		})
+
+		It("should skip already-completed bootstrap-only nodes in processAllNodesForRule", func() {
+			const (
+				nodeCompletedName = "bootstrap-skip-completed-node"
+				nodePendingName   = "bootstrap-skip-pending-node"
+				ruleName          = "bootstrap-skip-completed-rule"
+				labelKey          = "bootstrap-skip-test"
+				taintKey          = "readiness.k8s.io/bootstrap-skip"
+			)
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: ruleName},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "TestReady", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    taintKey,
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{labelKey: "true"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, rule) }()
+
+			nodeCompleted := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodeCompletedName,
+					Labels: map[string]string{labelKey: "true"},
+					Annotations: map[string]string{
+						bootstrapAnnotationKey(rule.GetUID()): bootstrapAnnotationValue(rule.Name),
+					},
+				},
+			}
+			nodePending := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodePendingName,
+					Labels: map[string]string{labelKey: "true"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, nodeCompleted)).To(Succeed())
+			Expect(k8sClient.Create(ctx, nodePending)).To(Succeed())
+			nodeCompleted.Status.Conditions = []corev1.NodeCondition{
+				{Type: "TestReady", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodeCompleted)).To(Succeed())
+			nodePending.Status.Conditions = []corev1.NodeCondition{
+				{Type: "TestReady", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodePending)).To(Succeed())
+			defer func() {
+				_ = k8sClient.Delete(ctx, nodeCompleted)
+				_ = k8sClient.Delete(ctx, nodePending)
+			}()
+
+			// Seed stale FailedNodes and a complete stale NodeEvaluation (pre-completion state)
+			// on the API server to exercise actual restart recovery through updateRuleStatus.
+			staleEvalTime := metav1.NewTime(time.Now().Add(-1 * time.Minute))
+			rule.Status.FailedNodes = []nodereadinessiov1alpha1.NodeFailure{
+				{
+					NodeName:           nodeCompletedName,
+					Reason:             "EvaluationError",
+					Message:            "stale error",
+					LastEvaluationTime: staleEvalTime,
+				},
+			}
+			rule.Status.NodeEvaluations = []nodereadinessiov1alpha1.NodeEvaluation{
+				{
+					NodeName:    nodeCompletedName,
+					TaintStatus: nodereadinessiov1alpha1.TaintStatusPresent,
+					ConditionResults: []nodereadinessiov1alpha1.ConditionEvaluationResult{
+						{
+							Type:           "TestReady",
+							CurrentStatus:  corev1.ConditionTrue,
+							RequiredStatus: corev1.ConditionTrue,
+						},
+					},
+					LastEvaluationTime: staleEvalTime,
+				},
+			}
+			Expect(k8sClient.Status().Update(ctx, rule)).To(Succeed())
+
+			nodeList := &corev1.NodeList{}
+			Expect(k8sClient.List(ctx, nodeList)).To(Succeed())
+
+			failuresBefore := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
+			delta, err := ruleReconciler.Controller.processAllNodesForRule(ctx, rule, nodeList)
+			Expect(err).NotTo(HaveOccurred())
+			failuresAfter := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
+			// Only nodePending should increment ConditionEvaluationFailures; nodeCompleted is skipped.
+			Expect(failuresAfter - failuresBefore).To(Equal(float64(1)))
+
+			Expect(ruleReconciler.Controller.updateRuleStatus(ctx, rule, delta)).To(Succeed())
+
+			persistedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, persistedRule)).To(Succeed())
+
+			Expect(persistedRule.Status.AppliedNodes).To(ContainElements(nodePendingName, nodeCompletedName))
+			Expect(persistedRule.Status.FailedNodes).To(BeEmpty())
+
+			Expect(findNodeEvaluation(persistedRule.Status.NodeEvaluations, nodePendingName)).NotTo(BeNil())
+			completedEval := findNodeEvaluation(persistedRule.Status.NodeEvaluations, nodeCompletedName)
+			Expect(completedEval).NotTo(BeNil())
+			Expect(completedEval.TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusAbsent))
+			Expect(completedEval.ConditionResults).To(HaveLen(1))
+			Expect(completedEval.ConditionResults[0].CurrentStatus).To(Equal(corev1.ConditionFalse))
+			Expect(completedEval.LastEvaluationTime.After(staleEvalTime.Time)).To(BeTrue())
+
+			// When TaintStatus already matches, LastEvaluationTime and ConditionResults
+			// should remain unchanged for the already-completed node.
+			deltaNoop, err := ruleReconciler.Controller.processAllNodesForRule(ctx, persistedRule, &corev1.NodeList{Items: []corev1.Node{*nodeCompleted}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ruleReconciler.Controller.updateRuleStatus(ctx, persistedRule, deltaNoop)).To(Succeed())
+			unchangedEval := findNodeEvaluation(persistedRule.Status.NodeEvaluations, nodeCompletedName)
+			Expect(unchangedEval).NotTo(BeNil())
+			Expect(unchangedEval.LastEvaluationTime).To(Equal(completedEval.LastEvaluationTime))
+			Expect(unchangedEval.ConditionResults).To(Equal(completedEval.ConditionResults))
+
+			// Also verify the restart-before-first-evaluation case (prevEval == nil):
+			// an evaluation entry is recorded with TaintStatus=Absent so SyncNodeStateMetrics
+			// still counts the completed node as ready, without incrementing failure metrics.
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, persistedRule)).To(Succeed())
+			persistedRule.Status.NodeEvaluations = nil
+			Expect(k8sClient.Status().Update(ctx, persistedRule)).To(Succeed())
+
+			failuresBeforeSecondPass := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
+			delta2, err := ruleReconciler.Controller.processAllNodesForRule(ctx, persistedRule, &corev1.NodeList{Items: []corev1.Node{*nodeCompleted}})
+			Expect(err).NotTo(HaveOccurred())
+			failuresAfterSecondPass := testutil.ToFloat64(metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, "TestReady"))
+			Expect(failuresAfterSecondPass).To(Equal(failuresBeforeSecondPass))
+			Expect(ruleReconciler.Controller.updateRuleStatus(ctx, persistedRule, delta2)).To(Succeed())
+
+			reloadedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, reloadedRule)).To(Succeed())
+			completedEvalAfterRestart := findNodeEvaluation(reloadedRule.Status.NodeEvaluations, nodeCompletedName)
+			Expect(completedEvalAfterRestart).NotTo(BeNil())
+			Expect(completedEvalAfterRestart.TaintStatus).To(Equal(nodereadinessiov1alpha1.TaintStatusAbsent))
+			Expect(completedEvalAfterRestart.ConditionResults).To(HaveLen(1))
+			Expect(reloadedRule.Status.AppliedNodes).To(ContainElement(nodeCompletedName))
+		})
+
+		It("should update NRE with BootstrapCompleted and retain SLI timestamps when EnableNRE is true", func() {
+			const (
+				nodeName = "bootstrap-skip-nre-node"
+				ruleName = "bootstrap-skip-nre-rule"
+				labelKey = "bootstrap-skip-nre-test"
+				taintKey = "readiness.k8s.io/bootstrap-skip-nre"
+			)
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: ruleName},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "TestReady", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    taintKey,
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{labelKey: "true"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			ruleReconciler.Controller.updateRuleCache(ctx, rule)
+			defer func() {
+				ruleReconciler.Controller.removeRuleFromCache(ctx, rule.Name)
+				_ = k8sClient.Delete(ctx, rule)
+			}()
+
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   nodeName,
+					Labels: map[string]string{labelKey: "true"},
+				},
+				Spec: corev1.NodeSpec{
+					Taints: []corev1.Taint{{Key: taintKey, Effect: corev1.TaintEffectNoSchedule}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			node.Status.Conditions = []corev1.NodeCondition{
+				{Type: "TestReady", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
+			defer func() {
+				nre := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, nre); err == nil {
+					_ = k8sClient.Delete(ctx, nre)
+				}
+				_ = k8sClient.Delete(ctx, node)
+			}()
+
+			prevEnableNRE := ruleReconciler.Controller.EnableNRE
+			ruleReconciler.Controller.EnableNRE = true
+			defer func() { ruleReconciler.Controller.EnableNRE = prevEnableNRE }()
+
+			nodeList := &corev1.NodeList{Items: []corev1.Node{*node}}
+			_, err := ruleReconciler.Controller.processAllNodesForRule(ctx, rule, nodeList)
+			Expect(err).NotTo(HaveOccurred())
+
+			initialNRE := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, initialNRE)).To(Succeed())
+			Expect(initialNRE.Status.Rules).To(HaveLen(1))
+			firstEvaluatedAt := initialNRE.Status.Rules[0].FirstEvaluatedAt
+			taintObservedAt := initialNRE.Status.Rules[0].TaintObservedAt
+			Expect(firstEvaluatedAt).NotTo(BeNil())
+			Expect(taintObservedAt).NotTo(BeNil())
+
+			// Simulate bootstrap completion annotation written on the node.
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, node)).To(Succeed())
+			if node.Annotations == nil {
+				node.Annotations = map[string]string{}
+			}
+			node.Annotations[bootstrapAnnotationKey(rule.GetUID())] = bootstrapAnnotationValue(rule.Name)
+			Expect(k8sClient.Update(ctx, node)).To(Succeed())
+
+			nodeList = &corev1.NodeList{Items: []corev1.Node{*node}}
+			_, err = ruleReconciler.Controller.processAllNodesForRule(ctx, rule, nodeList)
+			Expect(err).NotTo(HaveOccurred())
+
+			updatedNRE := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, updatedNRE)).To(Succeed())
+			Expect(updatedNRE.Status.Rules).To(HaveLen(1))
+			Expect(updatedNRE.Status.Rules[0].Reason).To(Equal("BootstrapCompleted"))
+			Expect(updatedNRE.Status.Rules[0].FirstEvaluatedAt).To(Equal(firstEvaluatedAt))
+			Expect(updatedNRE.Status.Rules[0].TaintObservedAt).To(Equal(taintObservedAt))
 		})
 
 		It(

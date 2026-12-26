@@ -403,6 +403,9 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	defer timer.ObserveDuration()
 	log := ctrl.LoggerFrom(ctx)
 
+	bootstrapCompleted := rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly &&
+		nodeHasBootstrapAnnotation(node, rule)
+
 	// Evaluate all conditions, accumulating the policy result alongside per-condition results.
 	conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
 	conditionPolicy := rule.Spec.GetConditionPolicy()
@@ -419,7 +422,9 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 
 		if !satisfied {
 			allSatisfied = false
-			metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, condReq.Type).Inc()
+			if !bootstrapCompleted {
+				metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, condReq.Type).Inc()
+			}
 		} else {
 			anySatisfied = true
 		}
@@ -444,17 +449,33 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 			"satisfied", satisfied)
 	}
 
+	currentlyHasTaint := r.hasTaintBySpec(node, rule.Spec.Taint)
+	prevEval := r.getPreviousNodeEvaluation(rule, node.Name)
+
+	// Already-completed bootstrap-only nodes must not mutate taints or emit failure/taint metrics,
+	// but still record/refresh NodeEvaluations if missing or if TaintStatus is stale after a restart.
+	if bootstrapCompleted {
+		log.Info("Skipping bootstrap-only rule - already completed", "node", node.Name, "rule", rule.Name)
+		taintStatus := readinessv1alpha1.TaintStatusAbsent
+		if currentlyHasTaint {
+			taintStatus = readinessv1alpha1.TaintStatusPresent
+		}
+		if prevEval == nil || prevEval.TaintStatus != taintStatus {
+			r.updateNodeEvaluationStatus(rule, node.Name, conditionResults, taintStatus)
+		}
+		return nil
+	}
+
 	// Determine taint action: allOf requires every condition satisfied; anyOf requires at least one.
 	shouldRemoveTaint := allSatisfied
 	if conditionPolicy == readinessv1alpha1.ConditionPolicyAnyOf {
 		shouldRemoveTaint = anySatisfied
 	}
-	currentlyHasTaint := r.hasTaintBySpec(node, rule.Spec.Taint)
 
 	log.Info("Evaluation result", "node", node.Name, "rule", rule.Name,
 		"conditionPolicy", rule.Spec.GetConditionPolicy(), "conditionsSatisfied", shouldRemoveTaint, "hasTaint", currentlyHasTaint)
 
-	isFirstEvaluation := r.getPreviousNodeEvaluation(rule, node.Name) == nil
+	isFirstEvaluation := prevEval == nil
 
 	// Calculate the latest transition time globally so all metrics can share it.
 	// We intentionally isolate the most recent transition time among all required conditions.
