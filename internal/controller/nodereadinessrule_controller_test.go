@@ -988,15 +988,10 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			Expect(completedEval.ConditionResults[0].CurrentStatus).To(Equal(corev1.ConditionFalse))
 			Expect(completedEval.LastEvaluationTime.After(staleEvalTime.Time)).To(BeTrue())
 
-			// When TaintStatus already matches, LastEvaluationTime and ConditionResults
-			// should remain unchanged for the already-completed node.
-			deltaNoop, err := ruleReconciler.Controller.processAllNodesForRule(ctx, persistedRule, &corev1.NodeList{Items: []corev1.Node{*nodeCompleted}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(ruleReconciler.Controller.updateRuleStatus(ctx, persistedRule, deltaNoop)).To(Succeed())
-			unchangedEval := findNodeEvaluation(persistedRule.Status.NodeEvaluations, nodeCompletedName)
-			Expect(unchangedEval).NotTo(BeNil())
-			Expect(unchangedEval.LastEvaluationTime).To(Equal(completedEval.LastEvaluationTime))
-			Expect(unchangedEval.ConditionResults).To(Equal(completedEval.ConditionResults))
+			// Verify the completed node still has no taint even though TestReady=False.
+			reloadedCompleted := &corev1.Node{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeCompletedName}, reloadedCompleted)).To(Succeed())
+			Expect(ruleReconciler.Controller.hasTaintBySpec(reloadedCompleted, rule.Spec.Taint)).To(BeFalse())
 
 			// Also verify the restart-before-first-evaluation case (prevEval == nil):
 			// an evaluation entry is recorded with TaintStatus=Absent so SyncNodeStateMetrics

@@ -332,6 +332,11 @@ func (r *RuleReadinessController) removeTaintBySpec(ctx context.Context, node *c
 // bootstrap completion annotation.
 func (r *RuleReadinessController) removeTaintAndCompleteBootstrap(ctx context.Context, node *corev1.Node, rule *readinessv1alpha1.NodeReadinessRule) error {
 	log := ctrl.LoggerFrom(ctx)
+	if nodeHasBootstrapAnnotation(node, rule) {
+		log.Info("Skipping taint removal - bootstrap already completed",
+			"node", node.Name, "rule", rule.Name, "taint", rule.Spec.Taint.Key)
+		return nil
+	}
 
 	annotations := map[string]string{
 		bootstrapAnnotationKey(rule.GetUID()): bootstrapAnnotationValue(rule.Name),
