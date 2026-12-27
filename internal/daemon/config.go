@@ -239,6 +239,20 @@ func (s *ConfigStore) Reload() ([]Config, []error) {
 
 	for _, p := range paths {
 		seenFiles[p] = true
+	}
+
+	// Drop files that no longer exist on disk before checking cross-file
+	// conditionType collisions, so moving a conditionType to a new file in the
+	// same reload succeeds cleanly. Dangling symlinks stay in seenFiles and
+	// retain their last-good config.
+	for p := range s.byFile {
+		if !seenFiles[p] {
+			delete(s.byFile, p)
+			delete(s.meta, p)
+		}
+	}
+
+	for _, p := range paths {
 		m, haveMeta := metaByPath[p]
 		// Unchanged size+mtime and a previously parsed Config: skip the
 		// read+parse — reloads run on every periodic tick and the files change
@@ -260,22 +274,32 @@ func (s *ConfigStore) Reload() ([]Config, []error) {
 			errs = append(errs, fmt.Errorf("%s: %w", p, err))
 			continue // keep last-good
 		}
+		if winner, dup := s.conditionTypeOwner(cfg.ConditionType, p); dup {
+			errs = append(errs, fmt.Errorf("%s: duplicate conditionType %q already declared by %s; skipping", p, cfg.ConditionType, winner))
+			continue // keep last-good and skip meta update so error keeps surfacing
+		}
 		s.byFile[p] = cfg
 		if haveMeta {
 			s.meta[p] = m
 		}
 	}
 
-	// Drop files that no longer exist on disk.
-	for p := range s.byFile {
-		if !seenFiles[p] {
-			delete(s.byFile, p)
-			delete(s.meta, p)
-		}
-	}
-
 	out, dupErrs := s.buildActive()
 	return out, append(errs, dupErrs...)
+}
+
+// conditionTypeOwner returns the first sorted file path (excluding excludePath)
+// in s.byFile that already owns condType.
+func (s *ConfigStore) conditionTypeOwner(condType, excludePath string) (string, bool) {
+	for _, p := range slices.Sorted(maps.Keys(s.byFile)) {
+		if p == excludePath {
+			continue
+		}
+		if s.byFile[p].ConditionType == condType {
+			return p, true
+		}
+	}
+	return "", false
 }
 
 // buildActive returns the active configs from s.byFile in sorted path order,
