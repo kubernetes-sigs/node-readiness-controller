@@ -341,5 +341,6 @@ It requires `nodes` (update/patch) and `nodereadinessrules` (all) access.
 To enable verbose logging for deeper investigation:
 ```sh
 kubectl patch deployment -n nrr-system nrr-controller-manager \
-  -p '{"spec":{"template":{"spec":{"containers":[{"name":"manager","args":["--zap-log-level=debug"]}]}}}}'
+  --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--zap-log-level=debug"}]'
 ```
