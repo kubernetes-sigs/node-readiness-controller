@@ -1587,7 +1587,9 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			before := counterValue(counter)
 
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nodeName}, node)).To(Succeed())
-			Expect(readinessController.removeTaintAndCompleteBootstrap(ctx, node, rule)).To(Succeed())
+			removed, err := readinessController.removeTaintAndCompleteBootstrap(ctx, node, rule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(removed).To(BeTrue())
 
 			// Taint gone, annotation present, unrelated taint preserved.
 			// (envtest's admission plugins may add taints of their own, e.g.
@@ -1605,7 +1607,9 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			Expect(counterValue(counter)).To(Equal(before + 1))
 
 			// A second call is a no-op and does not double-count the metric.
-			Expect(readinessController.removeTaintAndCompleteBootstrap(ctx, node, rule)).To(Succeed())
+			removed, err = readinessController.removeTaintAndCompleteBootstrap(ctx, node, rule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(removed).To(BeFalse())
 			Expect(counterValue(counter)).To(Equal(before + 1))
 		})
 
