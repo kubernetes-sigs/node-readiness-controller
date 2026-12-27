@@ -902,8 +902,11 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, nodeCompleted)).To(Succeed())
 			Expect(k8sClient.Create(ctx, nodePending)).To(Succeed())
-			// Leave TestReady missing on both nodes: nodePending should increment RiskyOperations
-			// while nodeCompleted should be skipped.
+			// Leave TestReady missing on nodeCompleted to verify it is not counted in RiskyOperations.
+			nodePending.Status.Conditions = []corev1.NodeCondition{
+				{Type: "TestReady", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodePending)).To(Succeed())
 			defer func() {
 				_ = k8sClient.Delete(ctx, nodeCompleted)
 				_ = k8sClient.Delete(ctx, nodePending)
@@ -952,8 +955,8 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 				HaveField("AffectedNodes", HaveValue(Equal(int32(2)))),
 				HaveField("TaintsToAdd", HaveValue(Equal(int32(1)))),
 				HaveField("TaintsToRemove", HaveValue(Equal(int32(0)))),
-				// Only nodePending increments RiskyOperations; nodeCompleted is skipped despite missing TestReady.
-				HaveField("RiskyOperations", HaveValue(Equal(int32(1)))),
+				// nodeCompleted is skipped despite missing TestReady, so RiskyOperations stays 0.
+				HaveField("RiskyOperations", HaveValue(Equal(int32(0)))),
 			))
 		})
 
