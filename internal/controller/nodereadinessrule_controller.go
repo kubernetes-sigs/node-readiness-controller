@@ -403,6 +403,9 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	defer timer.ObserveDuration()
 	log := ctrl.LoggerFrom(ctx)
 
+	bootstrapCompleted := rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly &&
+		nodeHasBootstrapAnnotation(node, rule)
+
 	// Evaluate all conditions, accumulating the policy result alongside per-condition results.
 	conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
 	conditionPolicy := rule.Spec.GetConditionPolicy()
@@ -419,7 +422,9 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 
 		if !satisfied {
 			allSatisfied = false
-			metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, condReq.Type).Inc()
+			if !bootstrapCompleted {
+				metrics.ConditionEvaluationFailures.WithLabelValues(rule.Name, condReq.Type).Inc()
+			}
 		} else {
 			anySatisfied = true
 		}
@@ -492,34 +497,38 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	case shouldRemoveTaint && currentlyHasTaint:
 		log.Info("Removing taint", "node", node.Name, "rule", rule.Name, "taint", rule.Spec.Taint.Key)
 
+		var removed bool
 		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly {
-			err = r.removeTaintAndCompleteBootstrap(ctx, node, rule)
+			removed, err = r.removeTaintAndCompleteBootstrap(ctx, node, rule)
 		} else {
 			err = r.removeTaintBySpec(ctx, node, rule.Spec.Taint, rule.Name)
+			removed = err == nil
 		}
 		if err != nil {
 			metrics.Failures.WithLabelValues(rule.Name, string(metrics.FailureReasonRemoveTaintError)).Inc()
 			return fmt.Errorf("failed to remove taint: %w", err)
 		}
 
-		// Record taint removal latency and taint operation counter.
-		metrics.TaintOperations.WithLabelValues(rule.Name, string(metrics.TaintOperationRemove)).Inc()
-		recordLatency(metrics.ReconciliationOperationRemoveTaint, metrics.EnforcementOperationRemove)
+		if removed {
+			// Record taint removal latency and taint operation counter.
+			metrics.TaintOperations.WithLabelValues(rule.Name, string(metrics.TaintOperationRemove)).Inc()
+			recordLatency(metrics.ReconciliationOperationRemoveTaint, metrics.EnforcementOperationRemove)
 
-		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly {
-			// Only record the bootstrap duration if the node was created AFTER the rule.
-			// This prevents legacy nodes from poisoning the histogram with massive outliers.
-			if !node.CreationTimestamp.Time.Before(rule.CreationTimestamp.Time) && !latestTransition.IsZero() {
-				// Use ONLY API-server-generated timestamps to avoid Controller/Node clock skew
-				duration := latestTransition.Time.Sub(node.CreationTimestamp.Time).Seconds()
+			if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly {
+				// Only record the bootstrap duration if the node was created AFTER the rule.
+				// This prevents legacy nodes from poisoning the histogram with massive outliers.
+				if !node.CreationTimestamp.Time.Before(rule.CreationTimestamp.Time) && !latestTransition.IsZero() {
+					// Use ONLY API-server-generated timestamps to avoid Controller/Node clock skew
+					duration := latestTransition.Time.Sub(node.CreationTimestamp.Time).Seconds()
 
-				if duration > 0 {
-					metrics.BootstrapDuration.WithLabelValues(rule.Name).Observe(duration)
+					if duration > 0 {
+						metrics.BootstrapDuration.WithLabelValues(rule.Name).Observe(duration)
+					}
+				} else {
+					log.V(4).Info("Skipping bootstrap duration metric for legacy node or missing transition",
+						"node", node.Name,
+						"rule", rule.Name)
 				}
-			} else {
-				log.V(4).Info("Skipping bootstrap duration metric for legacy node or missing transition",
-					"node", node.Name,
-					"rule", rule.Name)
 			}
 		}
 
