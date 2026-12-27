@@ -893,24 +893,31 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 						legacyBootstrapAnnotationKey(ruleName): "true",
 					},
 				},
+				// Set only an unrelated condition so TestReady is clearly absent.
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "OtherCondition", Status: corev1.ConditionTrue},
+					},
+				},
 			}
 			nodePending := &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:   nodePendingName,
 					Labels: map[string]string{labelKey: "true"},
 				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{Type: "TestReady", Status: corev1.ConditionFalse},
+					},
+				},
 			}
+			completedConditions := nodeCompleted.Status.Conditions
+			pendingConditions := nodePending.Status.Conditions
 			Expect(k8sClient.Create(ctx, nodeCompleted)).To(Succeed())
 			Expect(k8sClient.Create(ctx, nodePending)).To(Succeed())
-			// Explicitly set only an unrelated condition on nodeCompleted so TestReady is clearly
-			// absent (verifying nodeCompleted is not counted in RiskyOperations).
-			nodeCompleted.Status.Conditions = []corev1.NodeCondition{
-				{Type: "OtherCondition", Status: corev1.ConditionTrue},
-			}
+			nodeCompleted.Status.Conditions = completedConditions
 			Expect(k8sClient.Status().Update(ctx, nodeCompleted)).To(Succeed())
-			nodePending.Status.Conditions = []corev1.NodeCondition{
-				{Type: "TestReady", Status: corev1.ConditionFalse},
-			}
+			nodePending.Status.Conditions = pendingConditions
 			Expect(k8sClient.Status().Update(ctx, nodePending)).To(Succeed())
 			defer func() {
 				_ = k8sClient.Delete(ctx, nodeCompleted)
