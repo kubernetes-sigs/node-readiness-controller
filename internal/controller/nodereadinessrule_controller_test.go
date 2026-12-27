@@ -902,7 +902,12 @@ var _ = Describe("NodeReadinessRule Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, nodeCompleted)).To(Succeed())
 			Expect(k8sClient.Create(ctx, nodePending)).To(Succeed())
-			// Leave TestReady missing on nodeCompleted to verify it is not counted in RiskyOperations.
+			// Explicitly set only an unrelated condition on nodeCompleted so TestReady is clearly
+			// absent (verifying nodeCompleted is not counted in RiskyOperations).
+			nodeCompleted.Status.Conditions = []corev1.NodeCondition{
+				{Type: "OtherCondition", Status: corev1.ConditionTrue},
+			}
+			Expect(k8sClient.Status().Update(ctx, nodeCompleted)).To(Succeed())
 			nodePending.Status.Conditions = []corev1.NodeCondition{
 				{Type: "TestReady", Status: corev1.ConditionFalse},
 			}
