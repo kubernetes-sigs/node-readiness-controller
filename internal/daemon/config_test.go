@@ -247,6 +247,135 @@ func TestConfigStoreDuplicateConditionType(t *testing.T) {
 	}
 }
 
+func TestConfigStoreReloadDuplicatePreservesLastGood(t *testing.T) {
+	t.Run("later file colliding with earlier preserves both last-good configs", func(t *testing.T) {
+		dir := t.TempDir()
+		store := NewConfigStore(dir)
+		fileA := writeFile(t, dir, "01-a.yaml", "conditionType: example.com/A\nselector:\n  matchLabels: {app: a}\n")
+		fileB := writeFile(t, dir, "02-b.yaml", "conditionType: example.com/B\nselector:\n  matchLabels: {app: b}\n")
+
+		cfgs, errs := store.Reload()
+		if len(errs) != 0 || len(cfgs) != 2 {
+			t.Fatalf("initial reload: cfgs=%d errs=%v, want 2/0", len(cfgs), errs)
+		}
+
+		// Edit 02-b.yaml to collide with 01-a.yaml.
+		writeFile(t, dir, "02-b.yaml", "conditionType: example.com/A\nselector:\n  matchLabels: {app: bad}\n")
+		cfgs, errs = store.Reload()
+		if len(errs) == 0 {
+			t.Fatalf("expected duplicate conditionType error")
+		}
+		if len(cfgs) != 2 || !hasConfigType(cfgs, "example.com/A") || !hasConfigType(cfgs, "example.com/B") {
+			t.Fatalf("expected both A and last-good B to stay active, got %+v", cfgs)
+		}
+		for _, c := range cfgs {
+			if c.ConditionType == "example.com/A" && c.SourceFile != fileA {
+				t.Errorf("A source = %s, want %s", c.SourceFile, fileA)
+			}
+			if c.ConditionType == "example.com/B" && c.SourceFile != fileB {
+				t.Errorf("B source = %s, want %s", c.SourceFile, fileB)
+			}
+		}
+
+		// Without fixing 02-b.yaml, error must keep surfacing (meta not updated).
+		_, errs = store.Reload()
+		if len(errs) == 0 {
+			t.Errorf("expected duplicate error to keep surfacing until fixed")
+		}
+	})
+
+	t.Run("earlier file colliding with later does not hijack or drop either", func(t *testing.T) {
+		dir := t.TempDir()
+		store := NewConfigStore(dir)
+		fileA := writeFile(t, dir, "01-a.yaml", "conditionType: example.com/A\nselector:\n  matchLabels: {app: a}\n")
+		fileB := writeFile(t, dir, "02-b.yaml", "conditionType: example.com/B\nselector:\n  matchLabels: {app: b}\n")
+
+		cfgs, errs := store.Reload()
+		if len(errs) != 0 || len(cfgs) != 2 {
+			t.Fatalf("initial reload: cfgs=%d errs=%v, want 2/0", len(cfgs), errs)
+		}
+
+		// Edit 01-a.yaml to collide with 02-b.yaml.
+		writeFile(t, dir, "01-a.yaml", "conditionType: example.com/B\nselector:\n  matchLabels: {app: hijack}\n")
+		cfgs, errs = store.Reload()
+		if len(errs) == 0 {
+			t.Fatalf("expected duplicate conditionType error")
+		}
+		if len(cfgs) != 2 || !hasConfigType(cfgs, "example.com/A") || !hasConfigType(cfgs, "example.com/B") {
+			t.Fatalf("expected last-good A and original B to stay active, got %+v", cfgs)
+		}
+		for _, c := range cfgs {
+			if c.ConditionType == "example.com/A" && c.SourceFile != fileA {
+				t.Errorf("A source = %s, want %s", c.SourceFile, fileA)
+			}
+			if c.ConditionType == "example.com/B" {
+				if c.SourceFile != fileB {
+					t.Errorf("B source = %s, want %s (must not be hijacked)", c.SourceFile, fileB)
+				}
+				if c.Selector.String() != "app=b" {
+					t.Errorf("B selector = %q, want %q", c.Selector.String(), "app=b")
+				}
+			}
+		}
+
+		// Fixing 01-a.yaml clears the error and applies the updated config.
+		writeFile(t, dir, "01-a.yaml", "conditionType: example.com/A\nselector:\n  matchLabels: {app: a}\ndebounce:\n  healthyThreshold: 45s\n")
+		cfgs, errs = store.Reload()
+		if len(errs) != 0 || len(cfgs) != 2 {
+			t.Fatalf("post-fix reload: cfgs=%d errs=%v, want 2/0", len(cfgs), errs)
+		}
+		for _, c := range cfgs {
+			if c.ConditionType == "example.com/A" && c.HealthyThreshold != 45*time.Second {
+				t.Errorf("A healthyThreshold = %v, want 45s", c.HealthyThreshold)
+			}
+		}
+	})
+}
+
+func TestConfigStoreReloadRenameReleasesConditionType(t *testing.T) {
+	dir := t.TempDir()
+	store := NewConfigStore(dir)
+	fileA := writeFile(t, dir, "01-a.yaml", "conditionType: example.com/A\nselector:\n  matchLabels: {app: a}\n")
+
+	cfgs, errs := store.Reload()
+	if len(errs) != 0 || len(cfgs) != 1 {
+		t.Fatalf("initial reload: cfgs=%d errs=%v, want 1/0", len(cfgs), errs)
+	}
+
+	if err := os.Remove(fileA); err != nil {
+		t.Fatal(err)
+	}
+	fileB := writeFile(t, dir, "02-b.yaml", "conditionType: example.com/A\nselector:\n  matchLabels: {app: a-moved}\n")
+
+	cfgs, errs = store.Reload()
+	if len(errs) != 0 {
+		t.Fatalf("expected clean rename without duplicate error, got %v", errs)
+	}
+	if len(cfgs) != 1 || cfgs[0].SourceFile != fileB || cfgs[0].ConditionType != "example.com/A" {
+		t.Fatalf("unexpected active configs after rename: %+v", cfgs)
+	}
+}
+
+func TestConfigStoreReloadDuplicatePromotesWhenWinnerRemoved(t *testing.T) {
+	dir := t.TempDir()
+	store := NewConfigStore(dir)
+	fileA := writeFile(t, dir, "a.yaml", "conditionType: readiness.k8s.io/Dup\nselector:\n  matchLabels: {app: a}\n")
+	fileB := writeFile(t, dir, "b.yaml", "conditionType: readiness.k8s.io/Dup\nselector:\n  matchLabels: {app: b}\n")
+
+	cfgs, errs := store.Reload()
+	if len(cfgs) != 1 || len(errs) == 0 || cfgs[0].SourceFile != fileA {
+		t.Fatalf("initial reload: cfgs=%+v errs=%v", cfgs, errs)
+	}
+
+	if err := os.Remove(fileA); err != nil {
+		t.Fatal(err)
+	}
+	cfgs, errs = store.Reload()
+	if len(errs) != 0 || len(cfgs) != 1 || cfgs[0].SourceFile != fileB {
+		t.Fatalf("after removing winner: cfgs=%+v errs=%v, want b.yaml with no errors", cfgs, errs)
+	}
+}
+
 func hasConfigType(cfgs []Config, t string) bool {
 	for _, c := range cfgs {
 		if c.ConditionType == t {
