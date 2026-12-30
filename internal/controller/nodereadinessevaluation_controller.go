@@ -36,9 +36,14 @@ import (
 // +kubebuilder:rbac:groups=readiness.node.x-k8s.io,resources=nodereadinessevaluations/status,verbs=get;update;patch
 
 // updateNREForNode writes (or updates) the NodeReadinessEvaluation for the given
-// node using the current rule cache. It is called as a side-effect from both
-// NodeReconciler.Reconcile (after processing the node against all rules) and
-// RuleReconciler.Reconcile (after processing all nodes for the changed rule).
+// node. It lists the rules to evaluate through the client, so the answer comes
+// from the rule informer cache rather than from ruleCache, and a rule that exists
+// keeps its entry and its timestamps. If that list fails it logs and returns
+// before writing any status: a list it could not read must not drop entries or
+// reset the timestamps time-to-unblock is measured from. It is called as a
+// side-effect from both NodeReconciler.Reconcile (after processing the node
+// against all rules) and RuleReconciler.Reconcile (after processing all nodes for
+// the changed rule).
 func (r *RuleReadinessController) updateNREForNode(ctx context.Context, node *corev1.Node) {
 	log := ctrl.LoggerFrom(ctx)
 
@@ -48,8 +53,15 @@ func (r *RuleReadinessController) updateNREForNode(ctx context.Context, node *co
 		return
 	}
 
-	// Evaluate all applicable rules from the shared cache.
-	applicableRules := r.getApplicableRulesForNode(ctx, node)
+	// ruleCache is filled one rule at a time after a restart, so it is not a safe
+	// source for the full list; the client reads the informer cache, which is synced
+	// before reconciling starts.
+	applicableRules, err := r.listApplicableRules(ctx, node)
+	if err != nil {
+		// Leave the status as it is and let the next reconcile retry.
+		log.Error(err, "Skipping NRE status update, rules could not be listed", "node", node.Name)
+		return
+	}
 	log.V(4).Info("Evaluating rules for NRE", "node", node.Name, "ruleCount", len(applicableRules))
 
 	// Snapshot the previous rules slice for timestamp carry-forward BEFORE
@@ -80,6 +92,27 @@ func (r *RuleReadinessController) updateNREForNode(ctx context.Context, node *co
 	}
 
 	log.V(4).Info("Updated NRE", "node", node.Name, "rules", len(nre.Status.Rules), "state", nre.Status.State)
+}
+
+// listApplicableRules returns the rules that select the node, listed through the
+// controller's client so the answer comes from the rule informer cache.
+func (r *RuleReadinessController) listApplicableRules(
+	ctx context.Context,
+	node *corev1.Node,
+) ([]*readinessv1alpha1.NodeReadinessRule, error) {
+	ruleList := &readinessv1alpha1.NodeReadinessRuleList{}
+	if err := r.List(ctx, ruleList); err != nil {
+		return nil, fmt.Errorf("failed to list NodeReadinessRules for NRE %s: %w", node.Name, err)
+	}
+
+	applicable := make([]*readinessv1alpha1.NodeReadinessRule, 0, len(ruleList.Items))
+	for i := range ruleList.Items {
+		rule := &ruleList.Items[i]
+		if r.ruleAppliesTo(ctx, rule, node) {
+			applicable = append(applicable, rule)
+		}
+	}
+	return applicable, nil
 }
 
 // ensureNRE fetches the NRE for the node, creating it (with ownerReference) if
