@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	nodereadinessiov1alpha1 "sigs.k8s.io/node-readiness-controller/api/v1alpha1"
@@ -355,12 +358,21 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 		})
 
 		It("A8 — rule whose nodeSelector does not match is absent from NRE", func() {
-			// Update rule2's selector to a non-matching label.
-			updatedRule2 := rule2.DeepCopy()
-			updatedRule2.Spec.NodeSelector = metav1.LabelSelector{
+			// nodeSelector is immutable, so a rule that selects a different set of
+			// nodes is a new object rather than an edit.
+			Expect(k8sClient.Delete(ctx, rule2)).To(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: rule2.Name},
+					&nodereadinessiov1alpha1.NodeReadinessRule{}))
+			}, nreTestTimeout, nreTestInterval).Should(BeTrue())
+
+			nonMatchingRule := makeRule(rule2.Name)
+			nonMatchingRule.Spec.Taint = rule2.Spec.Taint
+			nonMatchingRule.Spec.NodeSelector = metav1.LabelSelector{
 				MatchLabels: map[string]string{"env": "non-matching"},
 			}
-			rc.updateRuleCache(ctx, updatedRule2)
+			Expect(k8sClient.Create(ctx, nonMatchingRule)).To(Succeed())
+			rc.updateRuleCache(ctx, nonMatchingRule)
 
 			reconcileNRE(rc, node.Name)
 
@@ -648,20 +660,25 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			rc.removeRuleFromCache(ctx, rule.Name)
 		})
 
-		It("D1 — rule removed from cache causes its entry to disappear from NRE on next reconcile", func() {
+		It("D1 — a rule deleted from the API loses its entry on the next reconcile", func() {
 			// First reconcile: rule present.
 			reconcileNRE(rc, node.Name)
 			Expect(getNRE(node.Name).Status.Rules).To(HaveLen(1))
 
-			// Remove the rule from the cache (simulates rule deletion).
-			rc.removeRuleFromCache(ctx, rule.Name)
+			// Delete the rule. The rule list is read through the client, so the
+			// deletion is what removes the entry, not the rule cache.
+			Expect(k8sClient.Delete(ctx, rule)).To(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name},
+					&nodereadinessiov1alpha1.NodeReadinessRule{}))
+			}, nreTestTimeout, nreTestInterval).Should(BeTrue())
 
 			// Second reconcile: no applicable rules.
 			reconcileNRE(rc, node.Name)
 			nre := getNRE(node.Name)
 
 			Expect(nre.Status.Rules).To(BeEmpty(),
-				"rules slice should be empty after the rule is removed from the cache")
+				"rules slice should be empty after the rule is deleted")
 			Expect(nre.Status.State).To(Equal(nodereadinessiov1alpha1.NodeEvaluationStateAvailable),
 				"state should be Available when no rules apply and no taints are managed")
 		})
@@ -680,9 +697,17 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 		})
 
 		It("D3 — dry-run rules are excluded from NRE", func() {
-			// Mark the rule as dry-run in the cache.
-			dryRunRule := rule.DeepCopy()
+			// dryRun is immutable, so the dry-run rule is a separate object created
+			// that way; the list is read through the client, so the flag has to be on
+			// the API object rather than only in the cache.
+			Expect(k8sClient.Delete(ctx, rule)).To(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name},
+					&nodereadinessiov1alpha1.NodeReadinessRule{}))
+			}, nreTestTimeout, nreTestInterval).Should(BeTrue())
+			dryRunRule := makeRule(rule.Name)
 			dryRunRule.Spec.DryRun = true
+			Expect(k8sClient.Create(ctx, dryRunRule)).To(Succeed())
 			rc.updateRuleCache(ctx, dryRunRule)
 
 			reconcileNRE(rc, node.Name)
@@ -693,10 +718,20 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 		})
 
 		It("D4 — rules being deleted (DeletionTimestamp set) are excluded from NRE", func() {
-			deletingRule := rule.DeepCopy()
-			now := metav1.Now()
-			deletingRule.DeletionTimestamp = &now
-			rc.updateRuleCache(ctx, deletingRule)
+			// A finalizer keeps the rule around with a deletionTimestamp, which is the
+			// state a real deletion leaves for the reconciler to see.
+			deletingRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, deletingRule)).To(Succeed())
+			deletingRule.Finalizers = append(deletingRule.Finalizers, "test.node-readiness-controller/keep")
+			Expect(k8sClient.Update(ctx, deletingRule)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, deletingRule)).To(Succeed())
+			Eventually(func() bool {
+				current := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, current); err != nil {
+					return false
+				}
+				return !current.DeletionTimestamp.IsZero()
+			}, nreTestTimeout, nreTestInterval).Should(BeTrue())
 
 			reconcileNRE(rc, node.Name)
 
@@ -726,22 +761,32 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(firstNRE.Status.Rules[0].FirstEvaluatedAt).NotTo(BeNil())
 			firstUID := firstNRE.Status.Rules[0].RuleUID
 
-			// Simulate rule recreated with same name but new UID.
-			recreatedRule := rule.DeepCopy()
-			recreatedRule.UID = "new-uid-after-recreate"
-			rc.updateRuleCache(ctx, recreatedRule)
+			firstEvaluated := firstNRE.Status.Rules[0].FirstEvaluatedAt
+			Expect(firstEvaluated).NotTo(BeNil())
+
+			// Delete the rule and recreate it under the same name: new UID.
+			Expect(k8sClient.Delete(ctx, rule)).To(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name},
+					&nodereadinessiov1alpha1.NodeReadinessRule{}))
+			}, nreTestTimeout, nreTestInterval).Should(BeTrue())
+			recreatedRule := makeRule(rule.Name)
+			Expect(k8sClient.Create(ctx, recreatedRule)).To(Succeed())
+			Expect(recreatedRule.GetUID()).NotTo(Equal(firstUID))
+
+			// A second of wall-clock time, so a reset FirstEvaluatedAt is visibly later:
+			// the field has second granularity.
+			time.Sleep(time.Second + nreTestInterval)
 
 			reconcileNRE(rc, node.Name)
 
 			secondNRE := getNRE(node.Name)
-			Expect(secondNRE.Status.Rules[0].FirstEvaluatedAt).NotTo(BeNil())
-			// The UID in the entry must now reflect the recreated rule.
+			Expect(secondNRE.Status.Rules).To(HaveLen(1))
 			Expect(secondNRE.Status.Rules[0].RuleUID).NotTo(Equal(firstUID),
 				"RuleUID should reflect the new rule after delete+recreate")
-			// And because the UID changed, FirstEvaluatedAt was treated as a new rule.
-			// The previous entry had the old UID so findPreviousRuleEvaluation returns nil,
-			// causing FirstEvaluatedAt to be set to now (which may equal the previous
-			// value if within the same wall-clock second — we verify via UID change above).
+			Expect(secondNRE.Status.Rules[0].FirstEvaluatedAt).NotTo(BeNil())
+			Expect(secondNRE.Status.Rules[0].FirstEvaluatedAt.Time.After(firstEvaluated.Time)).To(BeTrue(),
+				"a recreated rule starts a new history")
 		})
 	})
 
@@ -935,12 +980,27 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			nodeList := &corev1.NodeList{}
 			Expect(k8sClient.List(ctx, nodeList)).To(Succeed())
 
+			// A real deletion leaves the rule terminating: finalizer plus
+			// deletionTimestamp, which is the object reconcileDelete receives.
+			terminating := &nodereadinessiov1alpha1.NodeReadinessRule{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, terminating)).To(Succeed())
+			terminating.Finalizers = append(terminating.Finalizers, "test.node-readiness-controller/keep")
+			Expect(k8sClient.Update(ctx, terminating)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, terminating)).To(Succeed())
+			Eventually(func() bool {
+				current := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, current); err != nil {
+					return false
+				}
+				return !current.DeletionTimestamp.IsZero()
+			}, nreTestTimeout, nreTestInterval).Should(BeTrue())
+
 			ruleReconciler := &RuleReconciler{
 				Client:     k8sClient,
 				Scheme:     k8sClient.Scheme(),
 				Controller: rc,
 			}
-			_, err := ruleReconciler.reconcileDelete(ctx, rule, nodeList)
+			_, err := ruleReconciler.reconcileDelete(ctx, terminating, nodeList)
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(getNRE(node.Name).Status.Rules).To(BeEmpty())
@@ -1027,7 +1087,156 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(eval.Message).NotTo(ContainSubstring("All conditions satisfied"))
 		})
 	})
+
+	// Suite G — the rule cache is partially synced, as it is right after a restart.
+	//
+	// updateNREForNode lists the rules through the client instead of reading
+	// ruleCache, so a rule that has not reached ruleCache yet still keeps its entry
+	// and its timestamps. A list that fails writes nothing at all.
+	Context("Suite G — rule cache partially synced after a restart", func() {
+		var (
+			rc       *RuleReadinessController
+			node     *corev1.Node
+			ruleOne  *nodereadinessiov1alpha1.NodeReadinessRule
+			ruleTwo  *nodereadinessiov1alpha1.NodeReadinessRule
+			allRules []*nodereadinessiov1alpha1.NodeReadinessRule
+		)
+
+		BeforeEach(func() {
+			rc = sharedSetup()
+
+			node = makeNode("nre-g-node", []corev1.Taint{
+				{Key: taintKey, Effect: corev1.TaintEffectNoSchedule},
+			}, corev1.ConditionFalse)
+			ruleOne = makeRule("nre-g-rule-one")
+			ruleTwo = makeRule("nre-g-rule-two")
+			ruleTwo.Spec.Taint = corev1.Taint{Key: "readiness.k8s.io/nre-test-g2", Effect: corev1.TaintEffectNoSchedule}
+			allRules = []*nodereadinessiov1alpha1.NodeReadinessRule{ruleOne, ruleTwo}
+
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			for _, rule := range allRules {
+				Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+				rc.updateRuleCache(ctx, rule)
+			}
+		})
+
+		AfterEach(func() {
+			_ = k8sClient.Delete(ctx, node)
+			for _, rule := range allRules {
+				updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, updatedRule); err == nil {
+					updatedRule.Finalizers = nil
+					_ = k8sClient.Update(ctx, updatedRule)
+					_ = k8sClient.Delete(ctx, updatedRule)
+				}
+				Eventually(func() bool {
+					return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name},
+						&nodereadinessiov1alpha1.NodeReadinessRule{}))
+				}, nreTestTimeout, nreTestInterval).Should(BeTrue())
+				rc.removeRuleFromCache(ctx, rule.Name)
+			}
+			nre := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+			if err := k8sClient.Get(ctx, nreNamespacedName(node.Name), nre); err == nil {
+				_ = k8sClient.Delete(ctx, nre)
+			}
+		})
+
+		It("G1 — a restarted controller keeps every entry and its timestamps, with an empty rule cache", func() {
+			reconcileNRE(rc, node.Name)
+
+			before := getNRE(node.Name)
+			Expect(before.Status.Rules).To(HaveLen(2))
+			firstOf := func(nre *nodereadinessiov1alpha1.NodeReadinessEvaluation, name string) *nodereadinessiov1alpha1.RuleEvaluation {
+				for i := range nre.Status.Rules {
+					if nre.Status.Rules[i].RuleName == name {
+						return &nre.Status.Rules[i]
+					}
+				}
+				return nil
+			}
+			oneBefore := firstOf(before, ruleOne.Name)
+			twoBefore := firstOf(before, ruleTwo.Name)
+			Expect(oneBefore).NotTo(BeNil())
+			Expect(twoBefore).NotTo(BeNil())
+			Expect(oneBefore.FirstEvaluatedAt).NotTo(BeNil())
+			Expect(oneBefore.TaintObservedAt).NotTo(BeNil(),
+				"rule one's taint is on the node, so its taint lifecycle is observed")
+			Expect(twoBefore.FirstEvaluatedAt).NotTo(BeNil())
+
+			// Restart: a fresh controller instance with an empty rule cache. The rules
+			// exist in the API, so they must all still be listed and keep their history.
+			// The wait is longer than the one-second resolution of these timestamps, so
+			// a reset FirstEvaluatedAt or TaintObservedAt cannot pass by landing in the
+			// same second as the original.
+			restarted := sharedSetup()
+			time.Sleep(time.Second + nreTestInterval)
+			reconcileNRE(restarted, node.Name)
+
+			after := getNRE(node.Name)
+			Expect(after.Status.Rules).To(HaveLen(2),
+				"a restart must not drop entries for rules that still exist")
+			Expect(firstOf(after, ruleOne.Name).FirstEvaluatedAt.Time).To(Equal(oneBefore.FirstEvaluatedAt.Time),
+				"FirstEvaluatedAt must survive the restart, not be reset to now")
+			Expect(firstOf(after, ruleOne.Name).TaintObservedAt.Time).To(Equal(oneBefore.TaintObservedAt.Time),
+				"TaintObservedAt must survive the restart, not be reset to now")
+			Expect(firstOf(after, ruleTwo.Name).FirstEvaluatedAt.Time).To(Equal(twoBefore.FirstEvaluatedAt.Time))
+		})
+
+		It("G2 — a restarted controller drops the entry for a rule deleted while it was down", func() {
+			reconcileNRE(rc, node.Name)
+			Expect(getNRE(node.Name).Status.Rules).To(HaveLen(2))
+
+			// The rule goes away before the new instance starts.
+			Expect(k8sClient.Delete(ctx, ruleTwo)).To(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: ruleTwo.Name},
+					&nodereadinessiov1alpha1.NodeReadinessRule{}))
+			}, nreTestTimeout, nreTestInterval).Should(BeTrue())
+
+			restarted := sharedSetup()
+			reconcileNRE(restarted, node.Name)
+
+			after := getNRE(node.Name)
+			Expect(after.Status.Rules).To(HaveLen(1))
+			Expect(after.Status.Rules[0].RuleName).To(Equal(ruleOne.Name),
+				"a rule absent from the API must not keep an entry")
+		})
+
+		It("G3 — a rule list that fails leaves status.rules untouched", func() {
+			reconcileNRE(rc, node.Name)
+			before := getNRE(node.Name)
+			Expect(before.Status.Rules).To(HaveLen(2))
+			stateBefore := before.Status.State
+
+			// A controller whose rule list cannot be read must not write: an empty
+			// list read as a real answer would drop every entry and reset its history.
+			failing := sharedSetup()
+			failing.Client = listFailingClient{Client: k8sClient}
+			// Past the one-second timestamp resolution, so a reset would be visible.
+			time.Sleep(time.Second + nreTestInterval)
+			reconcileNRE(failing, node.Name)
+
+			after := getNRE(node.Name)
+			Expect(after.Status.Rules).To(HaveLen(2),
+				"a failed rule list must not write an empty or partial status.rules")
+			Expect(after.Status.Rules[0].FirstEvaluatedAt.Time).To(Equal(before.Status.Rules[0].FirstEvaluatedAt.Time))
+			Expect(after.Status.State).To(Equal(stateBefore))
+		})
+	})
 })
+
+// listFailingClient fails every NodeReadinessRule list, as an unsynced or
+// unavailable informer cache would, and passes every other call through.
+type listFailingClient struct {
+	client.Client
+}
+
+func (c listFailingClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*nodereadinessiov1alpha1.NodeReadinessRuleList); ok {
+		return fmt.Errorf("rule informer cache is not available")
+	}
+	return c.Client.List(ctx, list, opts...)
+}
 
 // findCondition returns the condition with the given type from a slice, or nil.
 func findCondition(conditions []metav1.Condition, condType string) *metav1.Condition {
