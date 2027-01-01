@@ -136,17 +136,19 @@ func (r *RuleReadinessController) buildRuleEvaluation(
 	allConditionsSatisfied := true
 	anyConditionSatisfied := false
 	conditionResults := make([]readinessv1alpha1.ConditionEvaluationResult, 0, len(rule.Spec.Conditions))
+	var unsatisfied []string
 	for _, condReq := range rule.Spec.Conditions {
 		effectiveStatus, conditionFound := r.getConditionStatus(node, condReq.Type, condReq.GetDefaultStatus())
 		satisfied := effectiveStatus == condReq.RequiredStatus
-		if !satisfied {
-			allConditionsSatisfied = false
-		} else {
-			anyConditionSatisfied = true
-		}
 		observedStatus := effectiveStatus
 		if !conditionFound {
 			observedStatus = corev1.ConditionUnknown
+		}
+		if !satisfied {
+			allConditionsSatisfied = false
+			unsatisfied = append(unsatisfied, fmt.Sprintf("%s (current=%s, required=%s)", condReq.Type, observedStatus, condReq.RequiredStatus))
+		} else {
+			anyConditionSatisfied = true
 		}
 		conditionResults = append(conditionResults, readinessv1alpha1.ConditionEvaluationResult{
 			Type:           condReq.Type,
@@ -171,7 +173,7 @@ func (r *RuleReadinessController) buildRuleEvaluation(
 		taintStatus = readinessv1alpha1.TaintStatusPresent
 	}
 
-	reason, message := buildRuleEvalReasonMessage(ruleStatus, taintStatus, rule.Spec.Taint.Key, conditionResults)
+	reason, message := buildRuleEvalReasonMessage(ruleStatus, taintStatus, rule.Spec.Taint.Key, unsatisfied)
 
 	// A completed bootstrap-only rule is no longer enforced (the controller neither
 	// adds nor removes its taint), so condition-driven messages would be misleading.
@@ -251,14 +253,14 @@ func (r *RuleReadinessController) buildRuleEvaluation(
 }
 
 // buildRuleEvalReasonMessage derives the Reason and Message for a RuleEvaluation
-// based on the rule outcome and the per-condition results. Both fields are
-// human-readable diagnostic aids — Reason is machine-readable (no spaces),
+// based on the rule outcome and the pre-formatted unsatisfied condition descriptions.
+// Both fields are human-readable diagnostic aids — Reason is machine-readable (no spaces),
 // Message is the operator-facing explanation.
 func buildRuleEvalReasonMessage(
 	ruleStatus readinessv1alpha1.RuleStatus,
 	taintStatus readinessv1alpha1.TaintStatus,
 	taintKey string,
-	conditions []readinessv1alpha1.ConditionEvaluationResult,
+	unsatisfied []string,
 ) (reason, message string) {
 	switch {
 	case ruleStatus == readinessv1alpha1.RuleStatusSatisfied && taintStatus == readinessv1alpha1.TaintStatusAbsent:
@@ -268,12 +270,6 @@ func buildRuleEvalReasonMessage(
 		return "TaintPendingRemoval", fmt.Sprintf("Rule satisfied; taint %q is still present and pending removal.", taintKey)
 
 	case ruleStatus == readinessv1alpha1.RuleStatusUnsatisfied && taintStatus == readinessv1alpha1.TaintStatusPresent:
-		var unsatisfied []string
-		for _, c := range conditions {
-			if c.CurrentStatus != c.RequiredStatus {
-				unsatisfied = append(unsatisfied, fmt.Sprintf("%s (current=%s, required=%s)", c.Type, c.CurrentStatus, c.RequiredStatus))
-			}
-		}
 		return "ConditionsNotSatisfied", fmt.Sprintf(
 			"Taint %q is active. Unsatisfied condition(s): %s.",
 			taintKey, strings.Join(unsatisfied, "; "),
@@ -281,12 +277,6 @@ func buildRuleEvalReasonMessage(
 
 	default:
 		// Unmatched + Absent: conditions not met but taint is also gone (e.g. manually removed).
-		var unsatisfied []string
-		for _, c := range conditions {
-			if c.CurrentStatus != c.RequiredStatus {
-				unsatisfied = append(unsatisfied, fmt.Sprintf("%s (current=%s, required=%s)", c.Type, c.CurrentStatus, c.RequiredStatus))
-			}
-		}
 		return "ConditionsNotSatisfied", fmt.Sprintf(
 			"Taint %q is absent but conditions are not satisfied: %s.",
 			taintKey, strings.Join(unsatisfied, "; "),

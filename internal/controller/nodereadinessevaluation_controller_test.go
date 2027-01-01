@@ -1026,6 +1026,64 @@ var _ = Describe("NodeReadinessEvaluation writes", func() {
 			Expect(eval.Message).To(ContainSubstring("Rule satisfied"))
 			Expect(eval.Message).NotTo(ContainSubstring("All conditions satisfied"))
 		})
+
+		It("does not list defaultStatus-satisfied conditions as unsatisfied in rule message", func() {
+			rc := sharedSetup()
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "nre-default-status-msg-node",
+					Labels: map[string]string{"node-role": "worker"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, node)).To(Succeed())
+			node.Status.Conditions = []corev1.NodeCondition{
+				// CondA is intentionally absent so defaultStatus: False applies.
+				{Type: "CondB", Status: corev1.ConditionFalse},
+			}
+			Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
+
+			rule := &nodereadinessiov1alpha1.NodeReadinessRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "nre-default-status-msg-rule"},
+				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					ConditionPolicy: nodereadinessiov1alpha1.ConditionPolicyAllOf,
+					Conditions: []nodereadinessiov1alpha1.ConditionRequirement{
+						{Type: "CondA", RequiredStatus: corev1.ConditionFalse, DefaultStatus: corev1.ConditionFalse},
+						{Type: "CondB", RequiredStatus: corev1.ConditionTrue},
+					},
+					Taint: corev1.Taint{
+						Key:    taintKey,
+						Effect: corev1.TaintEffectNoSchedule,
+					},
+					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
+					NodeSelector: metav1.LabelSelector{
+						MatchLabels: map[string]string{"node-role": "worker"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			rc.updateRuleCache(ctx, rule)
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, node)
+				updatedRule := &nodereadinessiov1alpha1.NodeReadinessRule{}
+				if err := k8sClient.Get(ctx, types.NamespacedName{Name: rule.Name}, updatedRule); err == nil {
+					updatedRule.Finalizers = nil
+					_ = k8sClient.Update(ctx, updatedRule)
+					_ = k8sClient.Delete(ctx, updatedRule)
+				}
+				nre := &nodereadinessiov1alpha1.NodeReadinessEvaluation{}
+				if err := k8sClient.Get(ctx, nreNamespacedName(node.Name), nre); err == nil {
+					_ = k8sClient.Delete(ctx, nre)
+				}
+				rc.removeRuleFromCache(ctx, rule.Name)
+			})
+
+			reconcileNRE(rc, node.Name)
+			eval := getNRE(node.Name).Status.Rules[0]
+			Expect(eval.RuleStatus).To(Equal(nodereadinessiov1alpha1.RuleStatusUnsatisfied))
+			Expect(eval.Reason).To(Equal("ConditionsNotSatisfied"))
+			Expect(eval.Message).To(ContainSubstring("CondB (current=False, required=True)"))
+			Expect(eval.Message).NotTo(ContainSubstring("CondA"))
+		})
 	})
 })
 
