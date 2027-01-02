@@ -495,9 +495,12 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly {
 			err = r.removeTaintAndCompleteBootstrap(ctx, node, rule)
 		} else {
-			err = r.removeTaintBySpec(ctx, node, rule.Spec.Taint, rule.Name)
+			err = r.removeTaintIfSatisfied(ctx, node, rule)
 		}
 		if err != nil {
+			if errors.Is(err, errNodeChanged) {
+				return r.reevaluateRuleForNode(ctx, rule, node)
+			}
 			metrics.Failures.WithLabelValues(rule.Name, string(metrics.FailureReasonRemoveTaintError)).Inc()
 			return fmt.Errorf("failed to remove taint: %w", err)
 		}
@@ -528,6 +531,9 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 
 		var added bool
 		if added, err = r.addTaintBySpec(ctx, node, rule); err != nil {
+			if errors.Is(err, errNodeChanged) {
+				return r.reevaluateRuleForNode(ctx, rule, node)
+			}
 			metrics.Failures.WithLabelValues(rule.Name, string(metrics.FailureReasonAddTaintError)).Inc()
 			return fmt.Errorf("failed to add taint: %w", err)
 		}
@@ -551,7 +557,10 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 			"shouldRemove", shouldRemoveTaint, "hasTaint", currentlyHasTaint)
 		// Mark bootstrap completed in bootstrap-only mode when conditions satisfied even if taint is already absent.
 		if rule.Spec.EnforcementMode == readinessv1alpha1.EnforcementModeBootstrapOnly {
-			if err := r.markBootstrapCompleted(ctx, node.Name, rule); err != nil {
+			if err := r.markBootstrapCompleted(ctx, node, rule); err != nil {
+				if errors.Is(err, errNodeChanged) {
+					return r.reevaluateRuleForNode(ctx, rule, node)
+				}
 				return fmt.Errorf("failed to mark bootstrap as completed: %w", err)
 			}
 		}
@@ -569,6 +578,26 @@ func (r *RuleReadinessController) evaluateRuleForNode(ctx context.Context, rule 
 	r.updateNodeEvaluationStatus(rule, node.Name, conditionResults, taintStatus)
 
 	return nil
+}
+
+// reevaluateRuleForNode refreshes node, which changed while the rule was being
+// enforced on it, and evaluates the rule again.
+func (r *RuleReadinessController) reevaluateRuleForNode(ctx context.Context, rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) error {
+	log := ctrl.LoggerFrom(ctx)
+
+	latestNode := &corev1.Node{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(node), latestNode); err != nil {
+		return fmt.Errorf("failed to refresh changed node: %w", err)
+	}
+	*node = *latestNode
+
+	if !r.ruleAppliesTo(ctx, rule, node) {
+		log.Info("Node changed and is no longer selected by the rule", "node", node.Name, "rule", rule.Name)
+		return nil
+	}
+
+	log.Info("Node changed since it was evaluated, evaluating again", "node", node.Name, "rule", rule.Name)
+	return r.evaluateRuleForNode(ctx, rule, node)
 }
 
 // updateNodeEvaluationStatus updates the evaluation status for a specific node.
