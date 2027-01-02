@@ -930,6 +930,7 @@ var _ = Describe("Node Controller", func() {
 			addRule := &nodereadinessiov1alpha1.NodeReadinessRule{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-rule"},
 				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions:      []nodereadinessiov1alpha1.ConditionRequirement{{Type: "TestReady", RequiredStatus: corev1.ConditionTrue}},
 					Taint:           corev1.Taint{Key: "readiness.k8s.io/test", Effect: corev1.TaintEffectNoSchedule},
 					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeContinuous,
 				},
@@ -1003,7 +1004,7 @@ var _ = Describe("Node Controller", func() {
 				EventRecorder: events.NewFakeRecorder(10),
 			}
 
-			Expect(controller.markBootstrapCompleted(ctx, node.Name, rule)).To(Succeed())
+			Expect(controller.markBootstrapCompleted(ctx, node, rule)).To(Succeed())
 
 			updated := &corev1.Node{}
 			Expect(fc.Get(ctx, types.NamespacedName{Name: node.Name}, updated)).To(Succeed())
@@ -1080,6 +1081,7 @@ var _ = Describe("Node Controller", func() {
 					UID:  types.UID("88888888-8888-8888-8888-888888888888"),
 				},
 				Spec: nodereadinessiov1alpha1.NodeReadinessRuleSpec{
+					Conditions:      []nodereadinessiov1alpha1.ConditionRequirement{{Type: "TestReady", RequiredStatus: corev1.ConditionTrue}},
 					Taint:           corev1.Taint{Key: "readiness.k8s.io/race-test", Effect: corev1.TaintEffectNoSchedule},
 					EnforcementMode: nodereadinessiov1alpha1.EnforcementModeBootstrapOnly,
 				},

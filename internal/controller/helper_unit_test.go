@@ -442,3 +442,39 @@ func TestListRuleInventory(t *testing.T) {
 		{EnforcementMode: "continuous", DryRun: true}:      1,
 	}))
 }
+
+func TestConditionsSatisfied(t *testing.T) {
+	node := &corev1.Node{Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+		{Type: "Up", Status: corev1.ConditionTrue},
+		{Type: "Down", Status: corev1.ConditionFalse},
+	}}}
+	up := readinessv1alpha1.ConditionRequirement{Type: "Up", RequiredStatus: corev1.ConditionTrue}
+	down := readinessv1alpha1.ConditionRequirement{Type: "Down", RequiredStatus: corev1.ConditionTrue}
+	missing := readinessv1alpha1.ConditionRequirement{Type: "Missing", RequiredStatus: corev1.ConditionTrue}
+	missingDefaultTrue := missing
+	missingDefaultTrue.DefaultStatus = corev1.ConditionTrue
+
+	tests := []struct {
+		name       string
+		policy     readinessv1alpha1.ConditionPolicy
+		conditions []readinessv1alpha1.ConditionRequirement
+		want       bool
+	}{
+		{name: "allOf, all satisfied", conditions: []readinessv1alpha1.ConditionRequirement{up, missingDefaultTrue}, want: true},
+		{name: "allOf, one unsatisfied", conditions: []readinessv1alpha1.ConditionRequirement{up, down}},
+		{name: "allOf, one missing", conditions: []readinessv1alpha1.ConditionRequirement{up, missing}},
+		{name: "anyOf, one satisfied", policy: readinessv1alpha1.ConditionPolicyAnyOf, conditions: []readinessv1alpha1.ConditionRequirement{down, up}, want: true},
+		{name: "anyOf, none satisfied", policy: readinessv1alpha1.ConditionPolicyAnyOf, conditions: []readinessv1alpha1.ConditionRequirement{down, missing}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule := &readinessv1alpha1.NodeReadinessRule{Spec: readinessv1alpha1.NodeReadinessRuleSpec{
+				ConditionPolicy: tt.policy,
+				Conditions:      tt.conditions,
+			}}
+			if got := (&RuleReadinessController{}).conditionsSatisfied(rule, node); got != tt.want {
+				t.Errorf("conditionsSatisfied() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

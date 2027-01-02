@@ -267,9 +267,28 @@ func (r *RuleReadinessController) hasTaintBySpec(node *corev1.Node, taintSpec co
 	return false
 }
 
+// errNodeChanged is returned when the latest node no longer supports the taint
+// or completion decision made from an earlier read. The rule has to be evaluated
+// again for the latest node.
+var errNodeChanged = errors.New("node changed since it was evaluated")
+
+// conditionsSatisfied reports whether the node satisfies the rule's conditions
+// under its conditionPolicy.
+func (r *RuleReadinessController) conditionsSatisfied(rule *readinessv1alpha1.NodeReadinessRule, node *corev1.Node) bool {
+	anyOf := rule.Spec.GetConditionPolicy() == readinessv1alpha1.ConditionPolicyAnyOf
+	for _, condReq := range rule.Spec.Conditions {
+		status, _ := r.getConditionStatus(node, condReq.Type, condReq.GetDefaultStatus())
+		if (status == condReq.RequiredStatus) == anyOf {
+			return anyOf
+		}
+	}
+	return !anyOf
+}
+
 // addTaintBySpec adds the rule's taint to a node. It returns whether the
 // taint was added. For bootstrap-only rule, if completion annotation is
-// already on the node, the add is refused.
+// already on the node, the add is refused. It returns errNodeChanged if the
+// latest node satisfies the rule.
 // We use client.MergeFromWithOptimisticLock because patching a list with a
 // JSON merge patch can cause races due to the fact that it fully replaces
 // the list on a change. Optimistic locking ensures the patch fails with a
@@ -301,6 +320,10 @@ func (r *RuleReadinessController) addTaintBySpec(ctx context.Context, node *core
 			return nil
 		}
 
+		if r.conditionsSatisfied(rule, latestNode) {
+			return errNodeChanged
+		}
+
 		stored := latestNode.DeepCopy()
 		latestNode.Spec.Taints = append(latestNode.Spec.Taints, taintSpec)
 		if err := r.Patch(ctx, latestNode, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -322,9 +345,18 @@ func (r *RuleReadinessController) addTaintBySpec(ctx context.Context, node *core
 	return added, nil
 }
 
-// removeTaintBySpec removes a taint from a node.
+// removeTaintBySpec removes a taint from a node, whatever its conditions are.
 func (r *RuleReadinessController) removeTaintBySpec(ctx context.Context, node *corev1.Node, taintSpec corev1.Taint, ruleName string) error {
-	_, err := r.removeTaint(ctx, node, taintSpec, ruleName, nil)
+	_, err := r.removeTaint(ctx, node, taintSpec, ruleName, nil, nil)
+	return err
+}
+
+// removeTaintIfSatisfied removes the taint of a continuous rule. It returns
+// errNodeChanged if the latest node does not satisfy the rule.
+func (r *RuleReadinessController) removeTaintIfSatisfied(ctx context.Context, node *corev1.Node, rule *readinessv1alpha1.NodeReadinessRule) error {
+	_, err := r.removeTaint(ctx, node, rule.Spec.Taint, rule.Name, nil, func(latestNode *corev1.Node) bool {
+		return r.conditionsSatisfied(rule, latestNode)
+	})
 	return err
 }
 
@@ -336,7 +368,13 @@ func (r *RuleReadinessController) removeTaintAndCompleteBootstrap(ctx context.Co
 	annotations := map[string]string{
 		bootstrapAnnotationKey(rule.GetUID()): bootstrapAnnotationValue(rule.Name),
 	}
-	marked, err := r.removeTaint(ctx, node, rule.Spec.Taint, rule.Name, annotations)
+	// Meeting the conditions once completes bootstrap, so a later condition change
+	// on the same node does not matter. A new node with the same name does, because
+	// it may never have met them.
+	evaluatedUID := node.UID
+	marked, err := r.removeTaint(ctx, node, rule.Spec.Taint, rule.Name, annotations, func(latestNode *corev1.Node) bool {
+		return latestNode.UID == evaluatedUID
+	})
 	if err != nil {
 		return err
 	}
@@ -350,18 +388,24 @@ func (r *RuleReadinessController) removeTaintAndCompleteBootstrap(ctx context.Co
 // removeTaint removes taintSpec from the node and sets any of the given
 // annotations if not already present atomically in the same patch
 // It returns whether any annotation was newly written.
+// If stillValid is set, it is checked against the latest node on every attempt,
+// and errNodeChanged is returned without patching when it reports false.
 // We use client.MergeFromWithOptimisticLock because patching a list with a
 // JSON merge patch can cause races due to the fact that it fully replaces
 // the list on a change. Optimistic locking ensures the patch fails with a
 // conflict error if the node was modified concurrently, allowing the
 // controller to retry with fresh state.
-func (r *RuleReadinessController) removeTaint(ctx context.Context, node *corev1.Node, taintSpec corev1.Taint, ruleName string, annotations map[string]string) (bool, error) {
+func (r *RuleReadinessController) removeTaint(ctx context.Context, node *corev1.Node, taintSpec corev1.Taint, ruleName string, annotations map[string]string, stillValid func(latestNode *corev1.Node) bool) (bool, error) {
 	hasNewAnnotations := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		// Fetch latest node state
 		latestNode := &corev1.Node{}
 		if err := r.Get(ctx, client.ObjectKey{Name: node.Name}, latestNode); err != nil {
 			return err
+		}
+
+		if stillValid != nil && !stillValid(latestNode) {
+			return errNodeChanged
 		}
 
 		hasTaint := r.hasTaintBySpec(latestNode, taintSpec)
@@ -436,8 +480,10 @@ func (r *RuleReadinessController) isBootstrapCompleted(ctx context.Context, node
 // node didnt have a taint remove action. For the nodes already carrying taint,
 // it is deferred and handled eventually by removeTaintAndCompleteBootstrap.
 // It returns the error that prevented the annotation from being written, so that the caller records a node failure and the reconcile is retried.
-func (r *RuleReadinessController) markBootstrapCompleted(ctx context.Context, nodeName string, rule *readinessv1alpha1.NodeReadinessRule) error {
+// It returns errNodeChanged if evaluatedNode was replaced by a new node with the same name.
+func (r *RuleReadinessController) markBootstrapCompleted(ctx context.Context, evaluatedNode *corev1.Node, rule *readinessv1alpha1.NodeReadinessRule) error {
 	log := ctrl.LoggerFrom(ctx)
+	nodeName := evaluatedNode.Name
 	marked := false
 	deferred := false
 	annotationKey := bootstrapAnnotationKey(rule.GetUID())
@@ -448,6 +494,10 @@ func (r *RuleReadinessController) markBootstrapCompleted(ctx context.Context, no
 		node := &corev1.Node{}
 		if err := r.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
 			return err
+		}
+
+		if node.UID != evaluatedNode.UID {
+			return errNodeChanged
 		}
 
 		// Check if already marked to avoid unnecessary updates.
@@ -478,6 +528,8 @@ func (r *RuleReadinessController) markBootstrapCompleted(ctx context.Context, no
 	})
 
 	switch {
+	case errors.Is(err, errNodeChanged):
+		return err
 	case err != nil:
 		log.Error(err, "Failed to mark bootstrap completed", "node", nodeName, "rule", rule.Name, "uid", rule.GetUID())
 		metrics.Failures.WithLabelValues(rule.Name, string(metrics.FailureReasonAnnotationPatchFailed)).Inc()
